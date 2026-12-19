@@ -554,13 +554,34 @@ namespace HuntHelper.Gui
                 ImGui.TableSetupColumn("Label", ImGuiTableColumnFlags.WidthFixed, 84f * scale);
                 ImGui.TableSetupColumn("Control", ImGuiTableColumnFlags.WidthStretch);
 
-                if (!_huntManager.DontUseSynthesizer)
+                var tts = _huntManager.EnsureTts();
+                if (tts != null)
                 {
-                    var tts = _huntManager.TTS;
-                    var voiceList = tts.GetInstalledVoices();
-                    var listOfVoiceNames = new string[voiceList.Count];
-                    for (int i = 0; i < voiceList.Count; i++)
-                        listOfVoiceNames[i] = voiceList[i].VoiceInfo.Name;
+                    if (!_voiceListLoaded)
+                    {
+                        _voiceListLoaded = true;
+                        try
+                        {
+                            var voiceList = tts.GetInstalledVoices();
+                            _cachedVoiceNames = new string[voiceList.Count];
+                            for (int i = 0; i < voiceList.Count; i++)
+                                _cachedVoiceNames[i] = voiceList[i].VoiceInfo.Name;
+                            if (string.IsNullOrEmpty(_ttsVoiceName) || Array.IndexOf(_cachedVoiceNames, _ttsVoiceName) < 0)
+                            {
+                                _ttsVoiceName = tts.Voice.Name;
+                                _huntManager.TTSName = _ttsVoiceName;
+                            }
+                            else
+                            {
+                                tts.SelectVoice(_ttsVoiceName);
+                            }
+                        }
+                        catch
+                        {
+                            _cachedVoiceNames = Array.Empty<string>();
+                        }
+                    }
+                    var listOfVoiceNames = _cachedVoiceNames ?? Array.Empty<string>();
                     var itemPos = Array.IndexOf(listOfVoiceNames, _ttsVoiceName);
 
                     ImGui.TableNextRow();
@@ -569,7 +590,8 @@ namespace HuntHelper.Gui
                     ImGui.TextUnformatted(GuiResources.MapGuiText["SelectVoiceLabel"]);
                     ImGui.TableSetColumnIndex(1);
                     ImGui.SetNextItemWidth(-1f);
-                    if (ImGui.Combo("##TTSVoiceCombo", ref itemPos, listOfVoiceNames, listOfVoiceNames.Length) && itemPos >= 0)
+                    if (listOfVoiceNames.Length > 0 &&
+                        ImGui.Combo("##TTSVoiceCombo", ref itemPos, listOfVoiceNames, listOfVoiceNames.Length) && itemPos >= 0)
                     {
                         tts.SelectVoice(listOfVoiceNames[itemPos]);
                         _ttsVoiceName = listOfVoiceNames[itemPos];
@@ -594,14 +616,11 @@ namespace HuntHelper.Gui
                     if (new TrainTheme(TrainButtonTone.Row).Button(testLabel, new Vector2(testW, 0)))
                     {
                         var tempTTS = new SpeechSynthesizer();
-                        tempTTS.SelectVoice(_huntManager.TTSName);
+                        if (!string.IsNullOrWhiteSpace(_huntManager.TTSName))
+                            tempTTS.SelectVoice(_huntManager.TTSName);
                         tempTTS.Volume = _huntManager.TTSVolume;
-                        var prompt = tempTTS.SpeakAsync($"{tts.Voice.Name}");
-                        Task.Run(() =>
-                        {
-                            while (!prompt.IsCompleted) ;
-                            tempTTS.Dispose();
-                        });
+                        tempTTS.SpeakCompleted += (_, _) => tempTTS.Dispose();
+                        tempTTS.SpeakAsync($"{tts.Voice.Name}");
                     }
                 }
 

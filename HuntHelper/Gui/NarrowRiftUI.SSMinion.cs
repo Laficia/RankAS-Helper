@@ -280,7 +280,7 @@ internal sealed partial class NarrowRiftUI
                     var curWorldInfo = sRankManager.GetCurrentWorld();
                     var curInstance = curZone == zone.TerritoryId ? MapHelpers.CurrentInstance : 0u;
                     var ssInS = curWorldInfo.WorldID != 0 && IsSpotInSRank(curWorldInfo.WorldID, zone.BossNameId, curInstance, zone.TerritoryId);
-                    var addLabel = ssInS ? "已在S车" : "+S车";
+                    var addLabel = ssInS ? "已入S" : "+S车";
                     var btnsW = ImGui.CalcTextSize("标点").X + ImGui.CalcTextSize("播报").X +
                                 ImGui.CalcTextSize("测试").X + ImGui.CalcTextSize(addLabel).X + ImGui.CalcTextSize("前往").X +
                                 pad2 * 5f + 18f * scale;
@@ -312,11 +312,15 @@ internal sealed partial class NarrowRiftUI
                     ImGui.SameLine(0, 4f * scale);
                     ImGui.BeginDisabled(curWorldInfo.WorldID == 0 || mapId == 0);
                     if (DrawAddToSTrainSmallButton("SSBossAdd", ssInS))
-                        _ssLocalStatus = AddSpotToSRank(curWorldInfo.WorldID, curWorldInfo.WorldName, curInstance,
-                            zone.BossNameId, bossName, zone.TerritoryId, mapId, displayZone, zone.BossPoint.X, zone.BossPoint.Y);
+                        _ssLocalStatus = ssInS
+                            ? FocusSpotInSRank(curWorldInfo.WorldID, curWorldInfo.WorldName, curInstance, zone.BossNameId, bossName, zone.TerritoryId)
+                            : AddSpotToSRank(curWorldInfo.WorldID, curWorldInfo.WorldName, curInstance,
+                                zone.BossNameId, bossName, zone.TerritoryId, mapId, displayZone, zone.BossPoint.X, zone.BossPoint.Y);
                     ImGui.EndDisabled();
                     if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                        ImGui.SetTooltip($"将已触发的 SS 本体「{bossName}」加入当前服务器（{curWorldInfo.WorldName}）的 S 车列表");
+                        ImGui.SetTooltip(ssInS
+                            ? $"S 车已收录「{bossName}」；点击直接打开 S 车并定位该条记录"
+                            : $"将已触发的 SS 本体「{bossName}」加入当前服务器（{curWorldInfo.WorldName}）的 S 车列表");
 
                     ImGui.SameLine(0, 4f * scale);
                     if (ImGui.SmallButton("前往##BossGo"))
@@ -506,20 +510,7 @@ internal sealed partial class NarrowRiftUI
 
     private void DrawSSMinionMap(SSMinionZone zone, uint mapId, string displayZone, string bossName, float side, float scale)
     {
-        var origin = ImGui.GetCursorScreenPos();
-        var size = new Vector2(side, side);
-        var draw = ImGui.GetWindowDrawList();
-
-        var wrap = TryGetMapTexture(zone.TerritoryId);
-        if (wrap != null)
-            draw.AddImageRounded(wrap.Handle, origin, origin + size, Vector2.Zero, Vector2.One, 0xFFFFFFFF, 6f * scale);
-        else
-            DrawFallbackMapGrid(draw, origin, size, 41f, scale);
-        draw.AddRect(origin, origin + size, ImGui.GetColorU32(CardBorderColor), 6f * scale, ImDrawFlags.None, 1.2f);
-
-        ImGui.InvisibleButton("##SSMapCanvas", size);
-        var hovered = ImGui.IsItemHovered();
-        var mouse = ImGui.GetMousePos();
+        var (origin, draw, hovered, mouse) = BeginSpotMapCanvas("##SSMapCanvas", zone.TerritoryId, side, 41f, scale);
 
         int hoveredIdx = -1;
         float bestDistSq = MathF.Pow(18f * scale, 2f);
@@ -528,7 +519,7 @@ internal sealed partial class NarrowRiftUI
         for (int i = 0; i < zone.Points.Count; i++)
         {
             var pt = zone.Points[i];
-            var c = origin + new Vector2((pt.X - 1f) / 41f * side, (pt.Y - 1f) / 41f * side);
+            var c = SpotToScreen(origin, side, 41f, pt.X, pt.Y);
             if (hovered)
             {
                 var dSq = Vector2.DistanceSquared(mouse, c);
@@ -544,7 +535,7 @@ internal sealed partial class NarrowRiftUI
             draw.AddText(c - sz * 0.5f, ImGui.GetColorU32(Vector4.One), label);
         }
 
-        var bc = origin + new Vector2((zone.BossPoint.X - 1f) / 41f * side, (zone.BossPoint.Y - 1f) / 41f * side);
+        var bc = SpotToScreen(origin, side, 41f, zone.BossPoint.X, zone.BossPoint.Y);
         if (hovered)
         {
             var dSq = Vector2.DistanceSquared(mouse, bc);

@@ -44,6 +44,7 @@ public partial class HuntTrainUI : IDisposable
     private readonly HuntRowDragGesture<HuntTrainMob> _rowDrag = new();
 
     private bool _huntTrainWindowVisible = false;
+    private bool _focusWindowRequested = false;
     internal string NearbyPlayersText { private get; set; } = NearbyPlayerCounter.Unavailable;
 
     private readonly TrainExportWindow _exportWindow;
@@ -59,6 +60,50 @@ public partial class HuntTrainUI : IDisposable
     internal Func<bool>? IsSKillVerifyBusy { private get; set; }
 
     internal void SetActionMessage(string message) => _trainActionMessage = message;
+
+    internal bool FocusRecord(uint worldId, uint mobId, uint instance, uint territoryId)
+    {
+        if (worldId == 0 || mobId == 0) return false;
+        var worldRows = _trainManager.GetTrainRecords(worldId);
+        HuntTrainMob? target = null;
+        for (int i = 0; i < worldRows.Count; i++)
+        {
+            var m = worldRows[i];
+            if (!m.Dead && m.MobID == mobId && m.Instance == instance && m.TerritoryID == territoryId)
+            {
+                target = m;
+                break;
+            }
+        }
+        if (target == null) return false;
+
+        _huntTrainWindowVisible = true;
+        _focusWindowRequested = true;
+        if (!AllWorldsSelected || FindSelection(_mobList, target) < 0)
+            SelectDisplayedWorld(worldId);
+
+        var idx = FindSelection(_mobList, target);
+        if (!VisibleIndices.Contains(idx))
+        {
+            var targetVer = _versions.Groups(_mobList).FirstOrDefault(g => g.Version.HasValue && _versions.IndicesForVersion(g.Version, _mobList).Contains(idx)).Version;
+            _versions.Select(DisplayWorldId, targetVer);
+        }
+        _selectedIndex = FindSelection(_mobList, target);
+        _trainActionMessage = $"已定位：{target.WorldName} · {target.Name}";
+        return true;
+    }
+
+    private void VerifySKillsOnly()
+    {
+        if (!_isS || StartSKillVerify == null) return;
+        var hasAlive = _trainManager.GetAllTrainRecords().Any(m => !m.Dead);
+        if (!hasAlive)
+        {
+            _trainActionMessage = "当前没有可核对的存活 S 怪记录";
+            return;
+        }
+        _trainActionMessage = StartSKillVerify(0);
+    }
 
     private void ToggleRecording(bool reselect)
     {

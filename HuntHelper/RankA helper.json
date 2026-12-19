@@ -2,7 +2,7 @@
   "Author": "img02 / Laficia",
   "Name": "RankA/S Helper",
   "Punchline": "魔改自 HuntHelper（HHT），你开 28 服 A 车，S 车也开。",
-  "Changelog": "已触发的 SS 本体可录入 S 车；S 车清理死亡改为先清已死再按 Sonar、熊站、雀巢逐层核对置灰；过滤点位中心混入的 B 怪点位并精简跨服排队提示。",
+  "Changelog": "减少地图、列表与 Sonar 核对时的卡顿和资源占用；点位中心「已入S」支持点击直接定位 S 车记录；S 车清理死亡右键与原生菜单新增「仅核对击杀（不删除）」。",
   "Description": "基于 img02/HuntHelper 的国服定制版。输入 /hht 打开 A 车，/hhs 打开 S 车，/hh 打开狩猎地图。\n支持按区服和版本管理车序、导入导出分享码、同步 Sonar 与雀巢播报、自定义报点宏，以及 A 怪自动巡点、S 车带车和跨服联动。",
   "Tags": [
     "RankA helper",

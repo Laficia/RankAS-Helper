@@ -385,34 +385,12 @@ internal sealed partial class NarrowRiftUI
 
     private void DrawAfkInteractiveMap(AfkSpotZoneBlock block, float side, float scale)
     {
-        var origin = ImGui.GetCursorScreenPos();
-        var size = new Vector2(side, side);
-        var draw = ImGui.GetWindowDrawList();
+        var (origin, draw, canvasHovered, mouse) = BeginSpotMapCanvas("##AfkMapCanvas", block.Hunt.TerritoryId, side, block.GridDimension, scale);
+        Vector2 ToScreen(float x, float y) => SpotToScreen(origin, side, block.GridDimension, x, y);
 
-        var wrap = TryGetMapTexture(block.Hunt.TerritoryId);
-        if (wrap != null)
-            draw.AddImageRounded(wrap.Handle, origin, origin + size, Vector2.Zero, Vector2.One, 0xFFFFFFFF, 6f * scale);
-        else
-            DrawFallbackMapGrid(draw, origin, size, block.GridDimension, scale);
-        draw.AddRect(origin, origin + size, ImGui.GetColorU32(CardBorderColor), 6f * scale, ImDrawFlags.None, 1.2f);
-
-        ImGui.InvisibleButton("##AfkMapCanvas", size);
-        var canvasHovered = ImGui.IsItemHovered();
-        var mouse = ImGui.GetMousePos();
-
-        Vector2 ToScreen(float x, float y) =>
-            origin + new Vector2((x - 1f) / block.GridDimension * side, (y - 1f) / block.GridDimension * side);
-
-        var activeIds = block.ActivePoints.Select(p => p.Id).ToHashSet();
-        var inactiveFill = ImGui.GetColorU32(new Vector4(0.18f, 0.22f, 0.28f, 0.42f));
-        var inactiveRing = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.35f));
-        foreach (var pt in block.AllValidPoints)
-        {
-            if (activeIds.Contains(pt.Id)) continue;
-            var c = ToScreen(pt.X, pt.Y);
-            draw.AddCircleFilled(c, 3.2f * scale, inactiveFill);
-            draw.AddCircle(c, 3.2f * scale, inactiveRing, 0, 1f);
-        }
+        _activePointIds.Clear();
+        for (int i = 0; i < block.ActivePoints.Count; i++) _activePointIds.Add(block.ActivePoints[i].Id);
+        DrawInactiveCandidateDots(draw, origin, side, block.GridDimension, block.AllValidPoints, scale);
 
         AfkSpotActivePoint? hoveredPoint = null;
         float bestDistSq = MathF.Pow(18f * scale, 2f);
@@ -604,12 +582,14 @@ internal sealed partial class NarrowRiftUI
 
                     ImGui.SameLine(0, 4f * scale);
                     if (DrawAddToSTrainSmallButton("AddSAfk", alreadyInS))
-                        _afkActionStatus = AddSpotToSRank(wid, w.WorldName, 0, block.Hunt.MobId,
-                            block.Hunt.NameCn, block.Hunt.TerritoryId, block.Hunt.MapId, block.Hunt.ZoneCn, pt.X, pt.Y);
+                        _afkActionStatus = alreadyInS
+                            ? FocusSpotInSRank(wid, w.WorldName, 0, block.Hunt.MobId, block.Hunt.NameCn, block.Hunt.TerritoryId)
+                            : AddSpotToSRank(wid, w.WorldName, 0, block.Hunt.MobId,
+                                block.Hunt.NameCn, block.Hunt.TerritoryId, block.Hunt.MapId, block.Hunt.ZoneCn, pt.X, pt.Y);
                     if (ImGui.IsItemHovered())
                         ImGui.SetTooltip(alreadyInS
-                            ? $"S 车已收录该服 {block.Hunt.NameCn}；点击可更新坐标并确保处于存活状态"
-                            : $"将该挂机点位直接加入 S 车（效果等同于游戏内抓取到正常出现的 S 怪）");
+                            ? $"S 车已收录该服 {block.Hunt.NameCn}；点击直接打开 S 车并定位该条记录"
+                            : "将该挂机点位直接加入 S 车（效果等同于游戏内抓取到正常出现的 S 怪）");
 
                     ImGui.PopID();
                 }

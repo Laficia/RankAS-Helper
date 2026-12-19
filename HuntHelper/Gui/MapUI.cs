@@ -26,6 +26,10 @@ namespace HuntHelper.Gui
         private readonly IPlayerState _playerState;
         private readonly IObjectTable _objectTable;
         private readonly List<IBattleNpc> _nearbyMobs = new();
+        private long _nextMapTextureKeepAliveMs;
+        private long _nextMobScanMs;
+        private string[]? _cachedVoiceNames;
+        private bool _voiceListLoaded;
         private readonly HuntManager _huntManager;
         private readonly MapDataManager _mapDataManager;
         private readonly IGameGui _gameGui;
@@ -188,8 +192,6 @@ namespace HuntHelper.Gui
             _huntManager = huntManager;
             _mapDataManager = mapDataManager;
             _gameGui = gameGui;
-            if (!huntManager.DontUseSynthesizer)
-                _ttsVoiceName = huntManager.TTS.Voice.Name; // load default voice first, then from settings if avail.
             _territoryName = string.Empty;
 
             ClientState_TerritoryChanged(0);
@@ -259,14 +261,22 @@ namespace HuntHelper.Gui
             // because it gets disposed internally after 2 secs
             // https://github.com/goatcorp/Dalamud/blob/ee362acf70d47dd30c46da931f55958010fbf502/Dalamud/Interface/Internal/TextureManager.cs#L425
             
-            var mapImage = _useMapImages ? GetMapTexture() : null;
-            _hasMapImage = mapImage != null;
-
+            var nowMs = Environment.TickCount64;
             if (!MapVisible)
             {
-                if (_enableBackgroundScan || _huntManager.IsRecordingTrain) UpdateMobInfo();
+                // Keep texture warm at most once per second while hidden to prevent black flash on reopen
+                // without calling GetMapImage 60-144 times every second.
+                if (_useMapImages && nowMs >= _nextMapTextureKeepAliveMs)
+                {
+                    _nextMapTextureKeepAliveMs = nowMs + 1000;
+                    _hasMapImage = GetMapTexture() != null;
+                }
+                if (_enableBackgroundScan || _huntManager.IsRecordingTrain) UpdateMobInfo(nowMs);
                 return;
             }
+            var mapImage = _useMapImages ? GetMapTexture() : null;
+            _hasMapImage = mapImage != null;
+            _nextMapTextureKeepAliveMs = nowMs + 1000;
 
             var scale = ImGuiHelpers.GlobalScale;
             using var surface = TrainTheme.NativeSurface(scale);
@@ -320,7 +330,7 @@ namespace HuntHelper.Gui
                 //draw spawn points for the current map, if applicable.
                 DrawSpawnPoints(_territoryId);
 
-                UpdateMobInfo();
+                UpdateMobInfo(nowMs);
 
                 // Compact floating gear toggle in bottom-left corner.
                 DrawMapOptionsToggleButton(scale);
@@ -707,13 +717,9 @@ namespace HuntHelper.Gui
             _displayB = _configuration.DisplayB;
             _displayS = _configuration.DisplayS;
 
-            //if voice name available on user's pc, set as tts voice. --else default already set.
-            if (!_huntManager.DontUseSynthesizer && _huntManager.TTS.GetInstalledVoices().Any(v => v.VoiceInfo.Name == _configuration.TTSVoiceName))
-            {
-                _ttsVoiceName = _configuration.TTSVoiceName;
-                _huntManager.TTS.SelectVoice(_ttsVoiceName);
-                _huntManager.TTSName = _ttsVoiceName;
-            }
+            // Defer SpeechSynthesizer initialization until notification settings open or TTS actually fires.
+            _ttsVoiceName = _configuration.TTSVoiceName;
+            _huntManager.TTSName = _ttsVoiceName;
 
             _huntManager.ACount = _configuration.AFoundCount;
             _huntManager.BCount = _configuration.BFoundCount;
@@ -744,6 +750,9 @@ namespace HuntHelper.Gui
             //_worldName = _clientState.LocalPlayer?.CurrentWorld?.GameData?.Name.ToString() ?? "Not Found";
             _territoryId = _clientState.TerritoryType;
             _mapZoneScale = _huntManager.GetMapZoneScale(_territoryId);
+            _nextMobScanMs = 0;
+            _nextMapTextureKeepAliveMs = 0;
+            _huntManager.CurrentMobs.Clear();
         }
 
         #region Draw Sub Windows
@@ -806,36 +815,44 @@ namespace HuntHelper.Gui
         #region Mob
 
 
-        private void UpdateMobInfo()
+        private void UpdateMobInfo(long nowMs)
         {
-            try
+            if (nowMs >= _nextMobScanMs)
             {
-                foreach (var obj in _objectTable)
-                    if (obj is IBattleNpc mob && _huntManager.IsHunt(mob.NameId))
-                        _nearbyMobs.Add(mob);
-
-                if (_nearbyMobs.Count == 0)
+                _nextMobScanMs = nowMs + 200;
+                try
                 {
-                    _huntManager.CurrentMobs.Clear();
-                    return;
-                }
+                    foreach (var obj in _objectTable)
+                        if (obj is IBattleNpc mob && _huntManager.IsHunt(mob.NameId))
+                            _nearbyMobs.Add(mob);
 
-                _huntManager.AddNearbyMobs(_nearbyMobs, _mapZoneScale, _territoryId, MapHelpers.GetMapID(_territoryId),
-                    _ttsAEnabled, _ttsBEnabled, _ttsSEnabled, _ttsAMessage, _ttsBMessage, _ttsSMessage,
-                    _chatAEnabled, _chatBEnabled, _chatSEnabled, _chatAMessage, _chatBMessage, _chatSMessage,
-                    _flyTxtAEnabled, _flyTxtBEnabled, _flyTxtSEnabled, Instance);
+                    if (_nearbyMobs.Count == 0)
+                    {
+                        _huntManager.CurrentMobs.Clear();
+                        return;
+                    }
+
+                    _huntManager.AddNearbyMobs(_nearbyMobs, _mapZoneScale, _territoryId, MapHelpers.GetMapID(_territoryId),
+                        _ttsAEnabled, _ttsBEnabled, _ttsSEnabled, _ttsAMessage, _ttsBMessage, _ttsSMessage,
+                        _chatAEnabled, _chatBEnabled, _chatSEnabled, _chatAMessage, _chatBMessage, _chatSMessage,
+                        _flyTxtAEnabled, _flyTxtBEnabled, _flyTxtSEnabled, Instance);
+                }
+                finally
+                {
+                    // Reuse the buffer without retaining game object references between scans.
+                    _nearbyMobs.Clear();
+                }
+                UpdateStats();
             }
-            finally
-            {
-                // Reuse the buffer without retaining game object references between scans.
-                _nearbyMobs.Clear();
-            }
-            UpdateStats();
 
             if (!MapVisible) return;
 
-            var mobs = _huntManager.GetCurrentMobs();
-            foreach (var mob in mobs) DrawMobIcon(mob);
+            var current = _huntManager.CurrentMobs;
+            for (var i = 0; i < current.Count; i++)
+            {
+                var mob = current[i].Mob;
+                if (mob.IsValid()) DrawMobIcon(mob);
+            }
         }
 
 

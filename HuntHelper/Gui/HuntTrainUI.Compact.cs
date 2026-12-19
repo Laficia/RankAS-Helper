@@ -19,6 +19,15 @@ public partial class HuntTrainUI
     private readonly CompactTrainToolbar _compactToolbar = new();
     private readonly List<HuntTrainMob> _compactRows = new();
     private readonly HashSet<uint> _compactWorlds = new();
+    private static readonly Dictionary<(float FontSize, int Icon, string Label), (Vector2 TextSize, Vector2 GlyphSize)> IconLabelSizeCache = new();
+    private long _cachedQueueRevision = -1;
+    private uint _cachedQueueCurrentWorld;
+    private uint _cachedQueueSelectedWorld;
+    private bool _cachedQueueAllWorlds;
+    private int _cachedQueueSelectedIndex = -1;
+    private string _cachedQueueLeaderKey = string.Empty;
+    private int _cachedQueueOrderHash;
+    private (uint WorldId, string WorldName) _cachedQueueTarget;
     private bool _applyCompactWindowBounds;
     private bool _compactWasLeading;
     private (Vector2 Size, Vector2 Position)? _temporaryLeaderBounds;
@@ -56,6 +65,12 @@ public partial class HuntTrainUI
             _compactWasLeading = leading;
         }
         var bounds = _temporaryLeaderBounds ?? (Size: _huntTrainWindowSize, Position: _huntTrainWindowPos);
+        if (_focusWindowRequested)
+        {
+            ImGui.SetNextWindowCollapsed(false);
+            ImGui.SetNextWindowFocus();
+            _focusWindowRequested = false;
+        }
         var drawWindow = HuntTrainWindowLayout.Begin(CompactWindowTitle, ref _huntTrainWindowVisible,
             bounds.Size, bounds.Position, scale, _applyCompactWindowBounds);
         _applyCompactWindowBounds = false;
@@ -560,7 +575,7 @@ public partial class HuntTrainUI
     {
         var (icon, description) = action switch
         {
-            NativeTrainAction.ClearDead when _isS => (FontAwesomeIcon.History, "清理死亡\n先清理点击时已标死的 S/SS 怪；若还有存活记录，按 Sonar → 熊站 → 雀巢 逐层递进核对（已确认的不重复请求）并置灰已死亡目标，再点一次即可清理。"),
+            NativeTrainAction.ClearDead when _isS => (FontAwesomeIcon.History, "清理死亡\n左键：先清理点击时已标死的 S/SS 怪，再按 Sonar → 熊站 → 雀巢 逐层核对置灰（再点一次清理）。\n右键：打开菜单，可选择「仅核对（不删除）」。"),
             NativeTrainAction.ClearDead => (FontAwesomeIcon.History, $"清理死亡\n只删除所有服务器中「死亡」已勾选的 {_rankLabel} 怪，可撤销。"),
             NativeTrainAction.Revive => (FontAwesomeIcon.Syringe, "恢复存活\n清除当前标签中记录的死亡标记。"),
             NativeTrainAction.Backups => (FontAwesomeIcon.Archive, "备份与撤销\n点击查看备份，再点关闭。"),
@@ -593,6 +608,12 @@ public partial class HuntTrainUI
         ImGui.PopFont();
         if (action == NativeTrainAction.Recording && ImGui.IsItemClicked(ImGuiMouseButton.Right) && (!_isS || _trainManager.RecordTrain))
             ToggleRecording(reselect: true);
+        if (action == NativeTrainAction.ClearDead && _isS && ImGui.BeginPopupContextItem("##ClearDeadMenu"))
+        {
+            if (ImGui.MenuItem("仅核对击杀（不删除）")) VerifySKillsOnly();
+            if (ImGui.MenuItem("清理已死并核对")) ClearDeadAcrossWorlds();
+            ImGui.EndPopup();
+        }
         if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) ImGuiUtil.ImGui_HoveredToolTip(description);
         return clicked;
     }
@@ -618,18 +639,30 @@ public partial class HuntTrainUI
         var min = ImGui.GetItemRectMin();
         var box = ImGui.GetItemRectSize();
         var color = theme.LabelColor;
-        var textSize = ImGui.CalcTextSize(label);
-        var glyph = icon.ToIconString();
         var iconFont = UiBuilder.IconFont;
-        var iconSize = MathF.Round(ImGui.GetFontSize() * .82f);
+        var fontSize = ImGui.GetFontSize();
+        var iconSize = MathF.Round(fontSize * .82f);
+        var cacheKey = (fontSize, (int)icon, label);
+        Vector2 textSize;
         Vector2 glyphSize;
-        float nativeSize;
-        using (ImRaii.PushFont(iconFont))
+        var glyph = icon.ToIconString();
+        if (!IconLabelSizeCache.TryGetValue(cacheKey, out var cached))
         {
-            glyphSize = ImGui.CalcTextSize(glyph);
-            nativeSize = ImGui.GetFontSize();
+            if (IconLabelSizeCache.Count > 256) IconLabelSizeCache.Clear();
+            textSize = ImGui.CalcTextSize(label);
+            float nativeSize;
+            using (ImRaii.PushFont(iconFont))
+            {
+                glyphSize = ImGui.CalcTextSize(glyph);
+                nativeSize = ImGui.GetFontSize();
+            }
+            glyphSize *= iconSize / Math.Max(1, nativeSize);
+            IconLabelSizeCache[cacheKey] = (textSize, glyphSize);
         }
-        glyphSize *= iconSize / Math.Max(1, nativeSize);
+        else
+        {
+            (textSize, glyphSize) = cached;
+        }
         var gap = 4 * scale;
         var withIcon = glyphSize.X + gap + textSize.X <= box.X - 8 * scale;
         var total = withIcon ? glyphSize.X + gap + textSize.X : textSize.X;
@@ -673,6 +706,34 @@ public partial class HuntTrainUI
     {
         if (!_isS) return (0, string.Empty);
         var currentWorld = _trainManager.CurrentWorldId;
+        var rev = _trainManager.RecordsRevision;
+        var selectedWorld = _trainManager.SelectedWorldId;
+        var leaderKey = _leader is { Enabled: true } ? $"{_leader.CurrentKey}|{_leader.Next?.WorldID ?? 0}" : string.Empty;
+        var orderHash = 17;
+        var tabOrder = _settings.HuntTrainWorldTabOrder;
+        if (tabOrder != null)
+            for (int i = 0; i < tabOrder.Count; i++) orderHash = unchecked(orderHash * 31 + (int)tabOrder[i]);
+
+        if (_cachedQueueRevision == rev && _cachedQueueCurrentWorld == currentWorld &&
+            _cachedQueueSelectedWorld == selectedWorld && _cachedQueueAllWorlds == AllWorldsSelected &&
+            _cachedQueueSelectedIndex == _selectedIndex && _cachedQueueLeaderKey == leaderKey &&
+            _cachedQueueOrderHash == orderHash)
+            return _cachedQueueTarget;
+
+        var result = ComputeNextQueueTarget(currentWorld);
+        _cachedQueueRevision = rev;
+        _cachedQueueCurrentWorld = currentWorld;
+        _cachedQueueSelectedWorld = selectedWorld;
+        _cachedQueueAllWorlds = AllWorldsSelected;
+        _cachedQueueSelectedIndex = _selectedIndex;
+        _cachedQueueLeaderKey = leaderKey;
+        _cachedQueueOrderHash = orderHash;
+        _cachedQueueTarget = result;
+        return result;
+    }
+
+    private (uint WorldId, string WorldName) ComputeNextQueueTarget(uint currentWorld)
+    {
         if (_leader is { Enabled: true })
         {
             if (_leader.Next is { WorldID: > 0 } leaderNext)

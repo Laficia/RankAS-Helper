@@ -68,6 +68,9 @@ public class HuntManager : IDisposable
     public bool ErrorPopUpVisible = false;
     public string ErrorMessage = string.Empty;
 
+    private static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
+    private static readonly Dictionary<string, string> MapFileNameCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dalamud.Interface.Textures.ISharedImmediateTexture> _mapTextureCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _cachedMapImages = new(StringComparer.OrdinalIgnoreCase);
     private string[] _expectedMapImages = Array.Empty<string>();
     private bool _imagePreparationAttempted;
@@ -89,10 +92,37 @@ public class HuntManager : IDisposable
 
 
 
-    public bool DontUseSynthesizer = false;
-    public SpeechSynthesizer TTS { get; init; } = null!; //aint really used anymore except for setting default voice on load
+    private SpeechSynthesizer? _tts;
+    private bool _ttsInitialized;
+    private bool _ttsUnavailable;
+    public bool DontUseSynthesizer
+    {
+        get => _ttsUnavailable;
+        set => _ttsUnavailable = value;
+    }
+    public SpeechSynthesizer TTS => EnsureTts()!;
     public string TTSName { get; set; } = string.Empty;
     public int TTSVolume { get; set; }
+
+    public SpeechSynthesizer? EnsureTts()
+    {
+        if (_ttsUnavailable) return null;
+        if (_ttsInitialized) return _tts;
+        _ttsInitialized = true;
+        try
+        {
+            _tts = new SpeechSynthesizer();
+            if (string.IsNullOrWhiteSpace(TTSName))
+                TTSName = _tts.Voice.Name;
+            _tts.Volume = TTSVolume;
+        }
+        catch
+        {
+            _tts = null;
+            _ttsUnavailable = true;
+        }
+        return _tts;
+    }
 
     #region chat/flytext colours - make customizable later? prob not.
     private readonly ushort _aTextColour = 12;
@@ -157,17 +187,6 @@ public class HuntManager : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             PluginLog.Warning(ex, "Could not reuse old map cache; missing maps can be downloaded again");
-        }
-
-        // Starting this makes the plugin fail to load - on non-windows
-        try
-        {
-            TTS = new SpeechSynthesizer();
-            TTSName = TTS.Voice.Name;
-        }
-        catch
-        {
-            DontUseSynthesizer = true;
         }
 
         LoadHuntData();
@@ -380,18 +399,20 @@ public class HuntManager : IDisposable
     {
         if (!enabled) return;
         var message = FormatMessageFlags(msg, mob);
-        if (DontUseSynthesizer) return;
+        var tts = EnsureTts();
+        if (tts == null) return;
 
         //changed to creating a new tts each time because SpeakAsync just queues up to play...
-        var tts = new SpeechSynthesizer();
-        tts.SelectVoice(TTSName);
-        tts.Volume = TTSVolume;
-        tts.SpeakAsync(message);
-        tts.SpeakCompleted += (o, e) =>
+        var speaker = new SpeechSynthesizer();
+        if (!string.IsNullOrWhiteSpace(TTSName))
+            speaker.SelectVoice(TTSName);
+        speaker.Volume = TTSVolume;
+        speaker.SpeakCompleted += (_, _) =>
         {
-            tts.Dispose();
+            speaker.Dispose();
             PluginLog.Verbose($"Finished message: {message} - tts disposed");
         };
+        speaker.SpeakAsync(message);
     }
 
     private string FormatMessageFlags(string msg, IBattleNpc mob)
@@ -526,9 +547,10 @@ public class HuntManager : IDisposable
     public void Dispose()
     {
         CancelImageDownloads();
+        _mapTextureCache.Clear();
         _trainManager.SaveHuntTrainRecord();
-        if (!DontUseSynthesizer)
-            TTS.Dispose();
+        _tts?.Dispose();
+        _tts = null;
     }
 
     public double GetHPP(IBattleNpc mob)
@@ -618,10 +640,13 @@ public class HuntManager : IDisposable
         // Cache both present and missing/invalid images. Validation runs at preparation,
         // download completion and explicit retry, never once per rendered frame.
         if (fileName.Length == 0 || !_cachedMapImages.Contains(fileName)) return null;
-        var path = Path.Combine(ImageFolderPath, fileName);
         try
         {
-            var texture = Plugin.TextureProvider.GetFromFileAbsolute(path);
+            if (!_mapTextureCache.TryGetValue(fileName, out var texture))
+            {
+                texture = Plugin.TextureProvider.GetFromFileAbsolute(Path.Combine(ImageFolderPath, fileName));
+                _mapTextureCache[fileName] = texture;
+            }
             if (texture.TryGetWrap(out var wrap, out var error)) return wrap;
             MapTextureError = error?.GetBaseException().Message;
         }
@@ -635,8 +660,14 @@ public class HuntManager : IDisposable
     private static string GetMapImageFileName(string mapName)
     {
         if (string.IsNullOrWhiteSpace(mapName)) return string.Empty;
+        lock (MapFileNameCache)
+        {
+            if (MapFileNameCache.TryGetValue(mapName, out var cached)) return cached;
+        }
         var name = mapName.Replace(" ", "_") + "-data.jpg";
-        return name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 ? name : string.Empty;
+        var result = name.IndexOfAny(InvalidFileNameChars) < 0 ? name : string.Empty;
+        lock (MapFileNameCache) MapFileNameCache[mapName] = result;
+        return result;
     }
 
     public void EnsureMapImages(List<MapSpawnPoints> spawnpointdata)
@@ -694,7 +725,11 @@ public class HuntManager : IDisposable
         catch (OperationCanceledException) { }
         catch (Exception error) { DownloadErrors.Add(error.GetBaseException().Message); }
         CheckImageStatus();
-        if (_replacingMapImages) _mapImageReloadAfter = DateTime.UtcNow.AddSeconds(2.5);
+        if (_replacingMapImages)
+        {
+            _mapTextureCache.Clear();
+            _mapImageReloadAfter = DateTime.UtcNow.AddSeconds(2.5);
+        }
         return version;
     }
 

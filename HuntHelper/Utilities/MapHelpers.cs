@@ -32,11 +32,41 @@ public class MapHelpers
 
     public static IDataManager DataManager = null!;
     private static IClientState _clientState = null!;
+    private static readonly object CacheLock = new();
+    private static ClientLanguage _cachedLanguage = (ClientLanguage)255;
+    private static readonly Dictionary<uint, string> MapNameCache = new();
+    private static readonly Dictionary<uint, string> MapNameEnCache = new();
+    private static readonly Dictionary<uint, uint> MapIdCache = new();
+    private static readonly Dictionary<uint, string> MobNameCache = new();
 
     public static void SetUp(IDataManager dataManager, IClientState clientState)
     {
         DataManager = dataManager;
         _clientState = clientState;
+        ClearCaches();
+    }
+
+    public static void ClearCaches()
+    {
+        lock (CacheLock)
+        {
+            MapNameCache.Clear();
+            MapNameEnCache.Clear();
+            MapIdCache.Clear();
+            MobNameCache.Clear();
+            _cachedLanguage = _clientState?.ClientLanguage ?? (ClientLanguage)255;
+        }
+    }
+
+    private static void EnsureCacheLanguageLocked()
+    {
+        var lang = _clientState?.ClientLanguage ?? (ClientLanguage)255;
+        if (lang == _cachedLanguage) return;
+        MapNameCache.Clear();
+        MapNameEnCache.Clear();
+        MapIdCache.Clear();
+        MobNameCache.Clear();
+        _cachedLanguage = lang;
     }
 
     public static string GetMapName(uint territoryID)
@@ -44,24 +74,49 @@ public class MapHelpers
     // KirisameVanilla: Map refers to the texture of a map. Territory refers to the zone of a map, like Lakeland.
     // KirisameVanilla: So in order to avoid confusing i suggest using 'Zone' instead of the word 'Map' in HuntHelper to distinguish texture map and zone map(territory)
     {
-        return DataManager.Excel.GetSheet<TerritoryType>()?.GetRowOrDefault(territoryID)?.PlaceName.ValueNullable?.Name.ToString() ?? "未知地区";
+        lock (CacheLock)
+        {
+            EnsureCacheLanguageLocked();
+            if (MapNameCache.TryGetValue(territoryID, out var cached)) return cached;
+        }
+        var name = DataManager.Excel.GetSheet<TerritoryType>()?.GetRowOrDefault(territoryID)?.PlaceName.ValueNullable?.Name.ToString() ?? "未知地区";
+        lock (CacheLock) MapNameCache[territoryID] = name;
+        return name;
     }
     public static string GetMapNameInEnglish(uint territoryID)
     {
+        lock (CacheLock)
+        {
+            EnsureCacheLanguageLocked();
+            if (MapNameEnCache.TryGetValue(territoryID, out var cached)) return cached;
+        }
+
         // The CN client need not contain English sheets. Branch before requesting one.
+        string result;
         if (_clientState.ClientLanguage == (ClientLanguage)4)
         {
             var mapName = GetMapName(territoryID);
-            return ChineseToEnglish.TryGetValue(mapName, out var value) ? value : "location not found";
+            result = ChineseToEnglish.TryGetValue(mapName, out var value) ? value : "location not found";
         }
-
-        var row = DataManager.Excel.GetSheet<TerritoryType>(Language.English).GetRowOrDefault(territoryID)?.PlaceName.RowId ?? 0;
-        return DataManager.Excel.GetSheet<PlaceName>(Language.English).GetRowOrDefault(row)?.Name.ToString() ?? "location not found";
+        else
+        {
+            var row = DataManager.Excel.GetSheet<TerritoryType>(Language.English).GetRowOrDefault(territoryID)?.PlaceName.RowId ?? 0;
+            result = DataManager.Excel.GetSheet<PlaceName>(Language.English).GetRowOrDefault(row)?.Name.ToString() ?? "location not found";
+        }
+        lock (CacheLock) MapNameEnCache[territoryID] = result;
+        return result;
     }
 
     public static uint GetMapID(uint territoryID) //createmaplink doesn't work with "Mor Dhona" :(
     {
-        return DataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(territoryID)?.Map.RowId ?? 0;
+        lock (CacheLock)
+        {
+            EnsureCacheLanguageLocked();
+            if (MapIdCache.TryGetValue(territoryID, out var cached)) return cached;
+        }
+        var id = DataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(territoryID)?.Map.RowId ?? 0;
+        lock (CacheLock) MapIdCache[territoryID] = id;
+        return id;
     }
 
     public static string WorldCatalogError { get; private set; } = string.Empty;
@@ -119,8 +174,18 @@ public class MapHelpers
 
     public static string GetMobName(uint nameId, string fallback)
     {
+        lock (CacheLock)
+        {
+            EnsureCacheLanguageLocked();
+            if (MobNameCache.TryGetValue(nameId, out var cached)) return cached;
+        }
         var name = DataManager.GetExcelSheet<BNpcName>().GetRowOrDefault(nameId)?.Singular.ToString();
-        return string.IsNullOrWhiteSpace(name) ? fallback : name;
+        var result = string.IsNullOrWhiteSpace(name) ? fallback : name;
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            lock (CacheLock) MobNameCache[nameId] = result;
+        }
+        return result;
     }
 
     public static IReadOnlyDictionary<uint, uint> GetHuntTerritories(IEnumerable<uint> territories)

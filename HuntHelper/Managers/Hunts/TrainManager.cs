@@ -1123,10 +1123,20 @@ public class TrainManager : IDisposable
             var tempPath = _huntTrainFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                var serialised = JsonConvert.SerializeObject(_trainsByWorld.OrderBy(p => p.Key).SelectMany(p => p.Value).ToList(), Formatting.Indented);
+                var total = 0;
+                foreach (var list in _trainsByWorld.Values) total += list.Count;
+                var allRecords = new List<HuntTrainMob>(total);
+                var keys = _trainsByWorld.Keys.ToArray();
+                Array.Sort(keys);
+                foreach (var key in keys) allRecords.AddRange(_trainsByWorld[key]);
+
                 var directory = Path.GetDirectoryName(Path.GetFullPath(_huntTrainFilePath));
                 if (directory != null) Directory.CreateDirectory(directory);
-                File.WriteAllText(tempPath, serialised);
+                using (var writer = new StreamWriter(tempPath, false, System.Text.Encoding.UTF8))
+                using (var jsonWriter = new JsonTextWriter(writer) { Formatting = Formatting.Indented })
+                {
+                    JsonSerializer.CreateDefault().Serialize(jsonWriter, allRecords);
+                }
                 if (File.Exists(_huntTrainFilePath)) File.Replace(tempPath, _huntTrainFilePath, null);
                 else File.Move(tempPath, _huntTrainFilePath);
                 _lastSaveUtc = DateTime.UtcNow;

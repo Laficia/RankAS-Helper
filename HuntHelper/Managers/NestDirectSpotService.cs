@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HuntHelper.Utilities;
 
 namespace HuntHelper.Managers;
 
@@ -31,41 +32,7 @@ public sealed class NestDirectSpotService : IDisposable
 
     private static readonly TimeSpan ZoneStaticTtl = TimeSpan.FromHours(6);
 
-    public static readonly IReadOnlyDictionary<string, string> WorldToNestLabel = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        // 豆豆柴
-        ["太阳海岸"] = "TaiYangHaiAn2",
-        ["水晶塔"] = "ShuiJingTa2",
-        ["伊修加德"] = "YiXiuJiaDe2",
-        ["银泪湖"] = "YinLeiHu2",
-        ["红茶川"] = "HongChaChuan2",
-        // 猫小胖
-        ["紫水栈桥"] = "ZiShuiZhanQiao",
-        ["延夏"] = "YanXia",
-        ["静语庄园"] = "JingYuZhuangYuan",
-        ["摩杜纳"] = "MoDuNa",
-        ["海猫茶屋"] = "HaiMaoChaWu",
-        ["柔风海湾"] = "RouFengHaiWan",
-        ["琥珀原"] = "HuPoYuan",
-        // 陆行鸟
-        ["红玉海"] = "HongYuHai",
-        ["神意之地"] = "ShenYiZhiDi",
-        ["拉诺西亚"] = "LaNuoXiYa",
-        ["幻影群岛"] = "HuanYingQunDao",
-        ["萌芽池"] = "MengYaChi",
-        ["宇宙和音"] = "YuZhouHeYin",
-        ["沃仙曦染"] = "WoXianXiRan",
-        ["晨曦王座"] = "ChenXiWangZuo",
-        // 莫古力
-        ["白银乡"] = "BaiYinXiang",
-        ["白金幻象"] = "BaiJinHuanXiang",
-        ["神拳痕"] = "ShenQuanHen",
-        ["潮风亭"] = "ChaoFengTing",
-        ["旅人栈桥"] = "LvRenZhanQiao",
-        ["拂晓之间"] = "FuXiaoZhiJian",
-        ["龙巢神殿"] = "LongChaoShenDian",
-        ["梦羽宝境"] = "MengYuBaoJing",
-    };
+    public static readonly IReadOnlyDictionary<string, string> WorldToNestLabel = CnWorldCatalog.WorldToNestLabel;
 
     public sealed record ParsedTimerRow(
         string DataCenter,

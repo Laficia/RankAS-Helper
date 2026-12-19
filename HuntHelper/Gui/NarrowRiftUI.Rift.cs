@@ -605,34 +605,12 @@ internal sealed partial class NarrowRiftUI
 
     private void DrawRiftInteractiveMap(NarrowRiftBucketSnapshot snap, float side, DateTimeOffset now, float scale)
     {
-        var origin = ImGui.GetCursorScreenPos();
-        var size = new Vector2(side, side);
-        var draw = ImGui.GetWindowDrawList();
+        var (origin, draw, canvasHovered, mouse) = BeginSpotMapCanvas("##RiftMapCanvas", NarrowRiftBucketClient.TerritoryId, side, snap.GridDimension, scale);
+        Vector2 ToScreen(float x, float y) => SpotToScreen(origin, side, snap.GridDimension, x, y);
 
-        var wrap = TryGetMapTexture(NarrowRiftBucketClient.TerritoryId);
-        if (wrap != null)
-            draw.AddImageRounded(wrap.Handle, origin, origin + size, Vector2.Zero, Vector2.One, 0xFFFFFFFF, 6f * scale);
-        else
-            DrawFallbackMapGrid(draw, origin, size, snap.GridDimension, scale);
-        draw.AddRect(origin, origin + size, ImGui.GetColorU32(CardBorderColor), 6f * scale, ImDrawFlags.None, 1.2f);
-
-        ImGui.InvisibleButton("##RiftMapCanvas", size);
-        var canvasHovered = ImGui.IsItemHovered();
-        var mouse = ImGui.GetMousePos();
-
-        Vector2 ToScreen(float x, float y) =>
-            origin + new Vector2((x - 1f) / snap.GridDimension * side, (y - 1f) / snap.GridDimension * side);
-
-        var activeIds = snap.ActivePoints.Select(p => p.Id).ToHashSet();
-        var inactiveFill = ImGui.GetColorU32(new Vector4(0.18f, 0.22f, 0.28f, 0.42f));
-        var inactiveRing = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.35f));
-        foreach (var pt in snap.AllValidPoints)
-        {
-            if (activeIds.Contains(pt.Id)) continue;
-            var c = ToScreen(pt.X, pt.Y);
-            draw.AddCircleFilled(c, 3.2f * scale, inactiveFill);
-            draw.AddCircle(c, 3.2f * scale, inactiveRing, 0, 1f);
-        }
+        _activePointIds.Clear();
+        for (int i = 0; i < snap.ActivePoints.Count; i++) _activePointIds.Add(snap.ActivePoints[i].Id);
+        DrawInactiveCandidateDots(draw, origin, side, snap.GridDimension, snap.AllValidPoints, scale);
 
         RiftBucketActivePoint? hoveredPoint = null;
         float bestDistSq = MathF.Pow(18f * scale, 2f);
@@ -816,12 +794,14 @@ internal sealed partial class NarrowRiftUI
 
                     ImGui.SameLine(0, 4f * scale);
                     if (DrawAddToSTrainSmallButton("AddSRiftMap", alreadyInS))
-                        status = AddSpotToSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId,
-                            NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId,
-                            NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y);
+                        status = alreadyInS
+                            ? FocusSpotInSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId)
+                            : AddSpotToSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId,
+                                NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId,
+                                NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y);
                     if (ImGui.IsItemHovered())
                         ImGui.SetTooltip(alreadyInS
-                            ? "S 车已收录该服狭缝；点击可更新坐标并确保处于存活状态"
+                            ? "S 车已收录该服狭缝；点击直接打开 S 车并定位该条记录"
                             : "将该狭缝点位直接加入 S 车（效果等同于抓取到正常出现的 S 怪）");
 
                     ImGui.PopID();
@@ -989,12 +969,14 @@ internal sealed partial class NarrowRiftUI
         var wid = TryResolveWorldId(stop.WorldName);
         var alreadyInS = IsSpotInSRank(wid, NarrowRiftBucketClient.MobId, stop.Instance, NarrowRiftBucketClient.TerritoryId);
         if (DrawAddToSTrainSmallButton("AddSRift", alreadyInS))
-            status = AddSpotToSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId,
-                NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId,
-                NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y);
+            status = alreadyInS
+                ? FocusSpotInSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId)
+                : AddSpotToSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId,
+                    NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId,
+                    NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(alreadyInS
-                ? "S 车已收录该服狭缝；点击可更新坐标并确保处于存活状态"
+                ? "S 车已收录该服狭缝；点击直接打开 S 车并定位该条记录"
                 : "将该狭缝点位直接加入 S 车（效果等同于抓取到一只正常出现的 S 怪）");
     }
 

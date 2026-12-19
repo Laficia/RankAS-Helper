@@ -5,6 +5,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace HuntHelper.Managers;
 
@@ -113,7 +114,7 @@ internal sealed class SonarLiveReader(ICommandManager commands)
         var status = Read(state, "Status")?.ToString();
         if (status != "Killed" || killed < found) return false;
 
-        var relay = state.GetType().GetProperty("Relay", Public | BindingFlags.DeclaredOnly)?.GetValue(state);
+        var relay = ReadDeclaredRelay(state);
         var info = Read(relay, "Info");
         var infoRank = Read(info, "Rank")?.ToString();
         if (Read(relay, "Id") is not uint id || id == 0 ||
@@ -160,7 +161,7 @@ internal sealed class SonarLiveReader(ICommandManager commands)
         if (!isKill && (status is not ("Found" or "Updated") || found <= killed)) return false;
 
         // RelayState<T>.Relay hides the untyped base property, so request only the derived member.
-        var relay = state.GetType().GetProperty("Relay", Public | BindingFlags.DeclaredOnly)?.GetValue(state);
+        var relay = ReadDeclaredRelay(state);
         var info = Read(relay, "Info");
         var infoRank = Read(info, "Rank")?.ToString();
         if (Read(relay, "Id") is not uint id || id == 0 ||
@@ -195,10 +196,41 @@ internal sealed class SonarLiveReader(ICommandManager commands)
         return true;
     }
 
+    private static readonly ConditionalWeakTable<Type, MemberCache> TypeMembers = new();
+
+    private sealed class MemberCache(Type type)
+    {
+        private readonly Dictionary<string, Func<object, object?>?> _getters = new(StringComparer.Ordinal);
+        private readonly PropertyInfo? _declaredRelay = type.GetProperty("Relay", Public | BindingFlags.DeclaredOnly);
+
+        internal object? Read(object source, string member)
+        {
+            if (!_getters.TryGetValue(member, out var getter))
+            {
+                var prop = type.GetProperty(member, Public);
+                if (prop != null) getter = prop.GetValue;
+                else
+                {
+                    var field = type.GetField(member, Public);
+                    getter = field != null ? field.GetValue : null;
+                }
+                _getters[member] = getter;
+            }
+            return getter?.Invoke(source);
+        }
+
+        internal object? ReadDeclaredRelay(object source) => _declaredRelay?.GetValue(source);
+    }
+
     private static object? Read(object? source, string member)
     {
         if (source == null) return null;
-        var type = source.GetType();
-        return type.GetProperty(member, Public)?.GetValue(source) ?? type.GetField(member, Public)?.GetValue(source);
+        return TypeMembers.GetValue(source.GetType(), static t => new MemberCache(t)).Read(source, member);
+    }
+
+    private static object? ReadDeclaredRelay(object? source)
+    {
+        if (source == null) return null;
+        return TypeMembers.GetValue(source.GetType(), static t => new MemberCache(t)).ReadDeclaredRelay(source);
     }
 }

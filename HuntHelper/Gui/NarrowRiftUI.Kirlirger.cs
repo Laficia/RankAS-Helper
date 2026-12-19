@@ -262,34 +262,12 @@ internal sealed partial class NarrowRiftUI
 
     private void DrawKirlInteractiveMap(KirlirgerSnapshot snap, float side, DateTimeOffset now, float scale)
     {
-        var origin = ImGui.GetCursorScreenPos();
-        var size = new Vector2(side, side);
-        var draw = ImGui.GetWindowDrawList();
+        var (origin, draw, canvasHovered, mouse) = BeginSpotMapCanvas("##KirlMapCanvas", KirlirgerClient.TerritoryId, side, snap.GridDimension, scale);
+        Vector2 ToScreen(float x, float y) => SpotToScreen(origin, side, snap.GridDimension, x, y);
 
-        var wrap = TryGetMapTexture(KirlirgerClient.TerritoryId);
-        if (wrap != null)
-            draw.AddImageRounded(wrap.Handle, origin, origin + size, Vector2.Zero, Vector2.One, 0xFFFFFFFF, 6f * scale);
-        else
-            DrawFallbackMapGrid(draw, origin, size, snap.GridDimension, scale);
-        draw.AddRect(origin, origin + size, ImGui.GetColorU32(CardBorderColor), 6f * scale, ImDrawFlags.None, 1.2f);
-
-        ImGui.InvisibleButton("##KirlMapCanvas", size);
-        var canvasHovered = ImGui.IsItemHovered();
-        var mouse = ImGui.GetMousePos();
-
-        Vector2 ToScreen(float x, float y) =>
-            origin + new Vector2((x - 1f) / snap.GridDimension * side, (y - 1f) / snap.GridDimension * side);
-
-        var activeIds = snap.ActivePoints.Select(p => p.Id).ToHashSet();
-        var inactiveFill = ImGui.GetColorU32(new Vector4(0.18f, 0.22f, 0.28f, 0.42f));
-        var inactiveRing = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.35f));
-        foreach (var pt in snap.AllValidPoints)
-        {
-            if (activeIds.Contains(pt.Id)) continue;
-            var c = ToScreen(pt.X, pt.Y);
-            draw.AddCircleFilled(c, 3.2f * scale, inactiveFill);
-            draw.AddCircle(c, 3.2f * scale, inactiveRing, 0, 1f);
-        }
+        _activePointIds.Clear();
+        for (int i = 0; i < snap.ActivePoints.Count; i++) _activePointIds.Add(snap.ActivePoints[i].Id);
+        DrawInactiveCandidateDots(draw, origin, side, snap.GridDimension, snap.AllValidPoints, scale);
 
         KirlirgerActivePoint? hoveredPoint = null;
         float bestDistSq = MathF.Pow(18f * scale, 2f);
@@ -473,12 +451,14 @@ internal sealed partial class NarrowRiftUI
 
                     ImGui.SameLine(0, 4f * scale);
                     if (DrawAddToSTrainSmallButton("AddSKirl", alreadyInS))
-                        _kirlActionStatus = AddSpotToSRank(wid, w.WorldName, 0, KirlirgerClient.MobId,
-                            KirlirgerClient.HuntNameCn, KirlirgerClient.TerritoryId, KirlirgerClient.MapId,
-                            KirlirgerClient.ZoneNameCn, pt.X, pt.Y);
+                        _kirlActionStatus = alreadyInS
+                            ? FocusSpotInSRank(wid, w.WorldName, 0, KirlirgerClient.MobId, KirlirgerClient.HuntNameCn, KirlirgerClient.TerritoryId)
+                            : AddSpotToSRank(wid, w.WorldName, 0, KirlirgerClient.MobId,
+                                KirlirgerClient.HuntNameCn, KirlirgerClient.TerritoryId, KirlirgerClient.MapId,
+                                KirlirgerClient.ZoneNameCn, pt.X, pt.Y);
                     if (ImGui.IsItemHovered())
                         ImGui.SetTooltip(alreadyInS
-                            ? "S 车已收录该服奇里格；点击可更新坐标并确保处于存活状态"
+                            ? "S 车已收录该服奇里格；点击直接打开 S 车并定位该条记录"
                             : "将该奥山点位直接加入 S 车（效果等同于游戏内抓取到正常出现的 S 怪）");
 
                     ImGui.PopID();

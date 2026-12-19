@@ -23,6 +23,7 @@ public sealed class TrainSnapshotStore
     public const int Limit = 10;
     private readonly string _directory;
     private IReadOnlyList<TrainSnapshot>? _cache;
+    private readonly HashSet<string> _invalidIds = new(StringComparer.Ordinal);
     public string? Error { get; private set; }
     public TrainSnapshotStore(string trainPath) => _directory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(trainPath))!,
         "Backups", Path.GetFileNameWithoutExtension(trainPath));
@@ -31,18 +32,28 @@ public sealed class TrainSnapshotStore
     {
         if (_cache != null) return _cache;
         var snapshots = new List<TrainSnapshot>();
+        _invalidIds.Clear();
         try
         {
             if (!Directory.Exists(_directory)) return _cache = snapshots;
             foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
             {
+                var fileId = Path.GetFileNameWithoutExtension(file);
                 try
                 {
                     var snapshot = JsonConvert.DeserializeObject<TrainSnapshot>(File.ReadAllText(file));
-                    if (Valid(snapshot) && Path.GetFileNameWithoutExtension(file) == snapshot!.Id) snapshots.Add(snapshot);
-                    else Error = "部分备份无效，已保留原文件";
+                    if (Valid(snapshot) && fileId == snapshot!.Id) snapshots.Add(snapshot);
+                    else
+                    {
+                        if (Guid.TryParseExact(fileId, "N", out _)) _invalidIds.Add(fileId);
+                        Error = "部分备份无效，已保留原文件";
+                    }
                 }
-                catch (Exception) { Error = "部分备份无法读取，已保留原文件"; }
+                catch (Exception)
+                {
+                    if (Guid.TryParseExact(fileId, "N", out _)) _invalidIds.Add(fileId);
+                    Error = "部分备份无法读取，已保留原文件";
+                }
             }
         }
         catch (Exception ex) { Error = $"无法读取备份列表：{ex.Message}"; }
@@ -62,15 +73,13 @@ public sealed class TrainSnapshotStore
             File.Move(temp, Path.Combine(_directory, snapshot.Id + ".json"));
             _cache = null;
             Error = null;
-            // Rotate only valid files owned by this store. Invalid files remain available for manual recovery.
-            var keep = List().Select(s => s.Id).ToHashSet();
+            // Rotate only valid files owned by this store using the in-memory list (zero redundant JSON deserialization).
+            var keep = List().Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
             {
-                try
-                {
-                    var old = JsonConvert.DeserializeObject<TrainSnapshot>(File.ReadAllText(file));
-                    if (Valid(old) && Path.GetFileNameWithoutExtension(file) == old!.Id && !keep.Contains(old.Id)) File.Delete(file);
-                }
+                var id = Path.GetFileNameWithoutExtension(file);
+                if (!Guid.TryParseExact(id, "N", out _) || keep.Contains(id) || _invalidIds.Contains(id)) continue;
+                try { File.Delete(file); }
                 catch (Exception) { }
             }
             return true;

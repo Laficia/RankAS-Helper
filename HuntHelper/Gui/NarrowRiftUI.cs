@@ -55,6 +55,8 @@ internal sealed partial class NarrowRiftUI : IDisposable
 
     private readonly Dictionary<string, ISharedImmediateTexture?> _gameMapTextures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, uint> _worldNameToId = new(StringComparer.Ordinal);
+    private readonly HashSet<int> _activePointIds = new();
+    internal Func<uint, uint, uint, uint, bool>? FocusSTrainRecord { get; set; }
 
     internal NarrowRiftUI(
         HuntRiftStore store,
@@ -589,6 +591,13 @@ internal sealed partial class NarrowRiftUI : IDisposable
         };
     }
 
+    private string FocusSpotInSRank(uint worldId, string worldName, uint instance, uint mobId, string fallbackName, uint territoryId)
+    {
+        if (FocusSTrainRecord != null && FocusSTrainRecord(worldId, mobId, instance, territoryId))
+            return $"已在 S 车定位：{FormatWorldLine(worldName, instance)} · {fallbackName}";
+        return "未能定位到该 S 车记录，可能已被清理或标死。";
+    }
+
     private bool DrawAddToSTrainSmallButton(string idSuffix, bool alreadyInS)
     {
         if (alreadyInS)
@@ -601,6 +610,41 @@ internal sealed partial class NarrowRiftUI : IDisposable
         var clicked = ImGui.SmallButton($"{(alreadyInS ? "已入S" : "+S车")}##{idSuffix}");
         if (alreadyInS) ImGui.PopStyleColor(3);
         return clicked;
+    }
+
+    private static Vector2 SpotToScreen(Vector2 origin, float side, float gridDim, float x, float y) =>
+        origin + new Vector2((x - 1f) / gridDim * side, (y - 1f) / gridDim * side);
+
+    private (Vector2 Origin, ImDrawListPtr Draw, bool Hovered, Vector2 Mouse) BeginSpotMapCanvas(
+        string canvasId, uint territoryId, float side, float gridDim, float scale)
+    {
+        var origin = ImGui.GetCursorScreenPos();
+        var size = new Vector2(side, side);
+        var draw = ImGui.GetWindowDrawList();
+        var wrap = TryGetMapTexture(territoryId);
+        if (wrap != null)
+            draw.AddImageRounded(wrap.Handle, origin, origin + size, Vector2.Zero, Vector2.One, 0xFFFFFFFF, 6f * scale);
+        else
+            DrawFallbackMapGrid(draw, origin, size, gridDim, scale);
+        draw.AddRect(origin, origin + size, ImGui.GetColorU32(CardBorderColor), 6f * scale, ImDrawFlags.None, 1.2f);
+        ImGui.InvisibleButton(canvasId, size);
+        return (origin, draw, ImGui.IsItemHovered(), ImGui.GetMousePos());
+    }
+
+    private void DrawInactiveCandidateDots(
+        ImDrawListPtr draw, Vector2 origin, float side, float gridDim,
+        IReadOnlyList<AfkSpotPointCoord> allPoints, float scale)
+    {
+        var inactiveFill = ImGui.GetColorU32(new Vector4(0.18f, 0.22f, 0.28f, 0.42f));
+        var inactiveRing = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.35f));
+        for (int i = 0; i < allPoints.Count; i++)
+        {
+            var pt = allPoints[i];
+            if (_activePointIds.Contains(pt.Id)) continue;
+            var c = SpotToScreen(origin, side, gridDim, pt.X, pt.Y);
+            draw.AddCircleFilled(c, 3.2f * scale, inactiveFill);
+            draw.AddCircle(c, 3.2f * scale, inactiveRing, 0, 1f);
+        }
     }
 
     private static Vector4 DcBadgeColor(string dc) => dc switch

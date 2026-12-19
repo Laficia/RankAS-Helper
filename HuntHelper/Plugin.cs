@@ -56,6 +56,7 @@ namespace HuntHelper
         private long _nextTrainScan;
         private long _nextSSMinionSightScan;
         private long _nextNativeSnapshot;
+        private bool _lastNativeEnabled;
         private readonly Action<string, Vector2> _saveNativeSize;
         private string? _lastTrainScanError;
         private Configuration Configuration { get; init; }
@@ -302,7 +303,10 @@ namespace HuntHelper
                     return PointMacros.Status;
                 },
                 () => Configuration.RiftMacro, Configuration.SaveRiftMacro,
-                () => playerState.CurrentWorld.RowId, () => clientState.TerritoryType);
+                () => playerState.CurrentWorld.RowId, () => clientState.TerritoryType)
+            {
+                FocusSTrainRecord = SRankUI.FocusRecord,
+            };
             SSMinionBroadcast.MinionAlertTriggered += territoryId =>
                 SRankUI.RiftWindow?.OpenFromSSAlert(territoryId, playerState.CurrentWorld.RowId);
             SSMinionBroadcast.BossAlertTriggered += territoryId =>
@@ -456,6 +460,7 @@ namespace HuntHelper
 
             HuntManager.Dispose();
             TrainManager.Dispose();
+            MapHelpers.ClearCaches();
         }
 
         private void DebugWindowCommand(string command, string args) => DebugUI.RandomDebugWindowVisisble = !DebugUI.RandomDebugWindowVisisble;
@@ -574,6 +579,8 @@ namespace HuntHelper
         {
             NativeTrains.Drain(HuntTrainUI, SRankUI, HuntFinderUI, PointMacroUI, _saveNativeSize);
             var native = Configuration.UseNativeHuntWindows && !NativeTrains.Failed;
+            if (native && !_lastNativeEnabled) _nextNativeSnapshot = 0;
+            _lastNativeEnabled = native;
             HuntTrainUI.NativePresentation = SRankUI.NativePresentation = HuntFinderUI.NativePresentation = PointMacroUI.NativePresentation = native;
             TrainTheme.SetNativeSurface(native, NativeTrains.ActiveColorTheme, NativeTrains.IsLightGameTheme);
             // Recording runs even when the map is closed, collapsed, or fails to draw.
@@ -592,7 +599,7 @@ namespace HuntHelper
                 MapUi.Draw();
                 HuntTrainUI.Draw();
                 SRankUI.Draw();
-                if (!NativeTrains.Failed && Environment.TickCount64 >= _nextNativeSnapshot && (!native || NativeTrains.GameReady))
+                if (native && !NativeTrains.Failed && Environment.TickCount64 >= _nextNativeSnapshot && NativeTrains.GameReady)
                 {
                     _nextNativeSnapshot = Environment.TickCount64 + 160;
                     NativeTrains.Publish(

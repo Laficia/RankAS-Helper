@@ -160,7 +160,12 @@ public partial class HuntTrainUI
             _nativePopup = $"{GuiResources.HuntTrainGuiText["ImportWindowTitle"]}##popup";
             return;
         }
-        if (request.Action == NativeTrainAction.ClearDead) { ClearDeadAcrossWorlds(); return; }
+        if (request.Action == NativeTrainAction.ClearDead)
+        {
+            if (request.Value && _isS) VerifySKillsOnly();
+            else ClearDeadAcrossWorlds();
+            return;
+        }
         if (request.Action == NativeTrainAction.ClearAll) { RequestNativeClear(allWorlds: true); return; }
         // Discard stale row actions if the player changes tabs before a native click is processed.
         if (request.World != DisplayWorldId) return;

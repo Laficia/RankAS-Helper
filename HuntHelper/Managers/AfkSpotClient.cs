@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using HuntHelper.Utilities;
 
 namespace HuntHelper.Managers;
 
@@ -89,15 +90,9 @@ public sealed class AfkSpotClient : IDisposable
     public const string DefaultBaseUrl = NestDirectSpotService.DefaultNestBaseUrl;
     public const long SoonWindowSeconds = 3 * 3600;
 
-    public static readonly IReadOnlyList<string> DataCenters = ["豆豆柴", "猫小胖", "陆行鸟", "莫古力"];
+    public static readonly IReadOnlyList<string> DataCenters = CnWorldCatalog.DataCenters;
 
-    public static readonly IReadOnlyDictionary<string, string[]> DcWorlds = new Dictionary<string, string[]>(StringComparer.Ordinal)
-    {
-        ["豆豆柴"] = ["太阳海岸", "水晶塔", "伊修加德", "银泪湖", "红茶川"],
-        ["猫小胖"] = ["紫水栈桥", "延夏", "静语庄园", "摩杜纳", "海猫茶屋", "柔风海湾", "琥珀原"],
-        ["陆行鸟"] = ["红玉海", "神意之地", "拉诺西亚", "幻影群岛", "萌芽池", "宇宙和音", "沃仙曦染", "晨曦王座"],
-        ["莫古力"] = ["白银乡", "白金幻象", "神拳痕", "潮风亭", "旅人栈桥", "拂晓之间", "龙巢神殿", "梦羽宝境"],
-    };
+    public static readonly IReadOnlyDictionary<string, string[]> DcWorlds = CnWorldCatalog.DcWorlds;
 
     public static readonly IReadOnlyList<AfkHuntDefinition> AfkHunts =
     [
@@ -106,19 +101,7 @@ public sealed class AfkSpotClient : IDisposable
         new("Aglaope", "阿格拉俄珀", "伊尔美格", "5.0", 816, 494, 8653),
     ];
 
-    private static readonly Dictionary<string, string> WorldToDc = BuildWorldToDcMap();
-
-    private static Dictionary<string, string> BuildWorldToDcMap()
-    {
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var kv in DcWorlds)
-            foreach (var w in kv.Value)
-                map[w] = kv.Key;
-        return map;
-    }
-
-    public static string ResolveDataCenter(string worldName) =>
-        !string.IsNullOrEmpty(worldName) && WorldToDc.TryGetValue(worldName, out var dc) ? dc : "";
+    public static string ResolveDataCenter(string worldName) => CnWorldCatalog.ResolveDataCenter(worldName);
 
     public static string DcShortBadge(string dc) => dc switch
     {

@@ -128,18 +128,7 @@ internal sealed class NestLiveReader : IDisposable
 
     // The history filter uses the public /api/hunts/worlds label (including the trailing 2),
     // while each returned observation identifies its server by the numeric world ID.
-    private static string? HistoryLabel(uint world) => world switch
-    {
-        1042 => "LaNuoXiYa", 1044 => "HuanYingQunDao", 1060 => "MengYaChi", 1081 => "ShenYiZhiDi",
-        1167 => "HongYuHai", 1173 => "YuZhouHeYin", 1174 => "WoXianXiRan", 1175 => "ChenXiWangZuo",
-        1076 => "BaiJinHuanXiang", 1113 => "LvRenZhanQiao", 1121 => "FuXiaoZhiJian", 1166 => "LongChaoShenDian",
-        1170 => "ChaoFengTing", 1171 => "ShenQuanHen", 1172 => "BaiYinXiang", 1176 => "MengYuBaoJing",
-        1043 => "ZiShuiZhanQiao", 1045 => "MoDuNa", 1106 => "JingYuZhuangYuan", 1169 => "YanXia",
-        1177 => "HaiMaoChaWu", 1178 => "RouFengHaiWan", 1179 => "HuPoYuan",
-        1180 => "TaiYangHaiAn2", 1183 => "YinLeiHu2", 1186 => "YiXiuJiaDe2", 1192 => "ShuiJingTa2",
-        1201 => "HongChaChuan2",
-        _ => null
-    };
+    private static string? HistoryLabel(uint world) => CnWorldCatalog.ResolveNestLabel(world);
 
     internal async Task<IReadOnlyList<NestLiveEntry>> ReadAKillsAsync(IReadOnlyList<uint> worlds, CancellationToken token)
     {

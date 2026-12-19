@@ -292,7 +292,11 @@ internal sealed partial class NativeTrainWindow : NativePersistentAddon
             new("清空当前标签", new(NativeTrainAction.Clear, snapshot.World)),
             new("清除全部记录", new(NativeTrainAction.ClearAll, snapshot.World)),
         };
-        if (sRank) choices.Insert(3, new("点位中心", new(NativeTrainAction.NarrowRift, snapshot.World)));
+        if (sRank)
+        {
+            choices.Insert(3, new("点位中心", new(NativeTrainAction.NarrowRift, snapshot.World)));
+            choices.Insert(6, new("仅核对击杀（不删除）", new(NativeTrainAction.ClearDead, snapshot.World, Value: true)));
+        }
         choices.Add(new(sRank ? "切换到 A 车" : "切换到 S 车", new(NativeTrainAction.OtherRank, snapshot.World)));
         var scale = InternalAddon == null ? 1 : MathF.Max(.1f, InternalAddon->Scale);
         var anchor = more.ScreenPosition + new Vector2(0, (more.Height + 3) * scale);

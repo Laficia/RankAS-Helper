@@ -86,7 +86,11 @@ public sealed class TrainVersionFilter
 
     public static int NextLiving(int selected, IReadOnlyList<int> visible, IReadOnlyList<HuntTrainMob> records)
     {
-        var position = visible.ToList().IndexOf(selected);
+        var position = -1;
+        for (int i = 0; i < visible.Count; i++)
+        {
+            if (visible[i] == selected) { position = i; break; }
+        }
         for (var offset = 1; offset < visible.Count; offset++)
         {
             var index = visible[(Math.Max(0, position) + offset) % visible.Count];

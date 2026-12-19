@@ -575,14 +575,7 @@ internal sealed class WorldTravelQueueModel
         _ => 1.20,
     };
 
-    internal static string ResolveChinaGroup(string worldName) => worldName switch
-    {
-        "拉诺西亚" or "幻影群岛" or "萌芽池" or "神意之地" or "红玉海" or "宇宙和音" or "沃仙曦染" or "晨曦王座" => "陆行鸟",
-        "白金幻象" or "旅人栈桥" or "拂晓之间" or "龙巢神殿" or "潮风亭" or "神拳痕" or "白银乡" or "梦羽宝境" => "莫古力",
-        "紫水栈桥" or "摩杜纳" or "静语庄园" or "延夏" or "海猫茶屋" or "柔风海湾" or "琥珀原" => "猫小胖",
-        "太阳海岸" or "银泪湖" or "伊修加德" or "水晶塔" or "红茶川" => "豆豆柴",
-        _ => string.Empty,
-    };
+    internal static string ResolveChinaGroup(string worldName) => CnWorldCatalog.ResolveDataCenter(worldName);
 
     internal static DateTime ToBeijingTime(DateTime utcNow) => utcNow.Kind == DateTimeKind.Utc
         ? utcNow.AddHours(8)
