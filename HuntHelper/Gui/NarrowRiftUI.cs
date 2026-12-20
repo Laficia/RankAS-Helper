@@ -292,7 +292,7 @@ internal sealed partial class NarrowRiftUI : IDisposable
             _focus = false;
         }
 
-        const ImGuiWindowFlags flags = ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoDocking;
+        const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDocking;
         if (ImGui.Begin(WindowTitle, ref _open, flags))
         {
             _lastSize = ImGui.GetWindowSize();
@@ -402,8 +402,8 @@ internal sealed partial class NarrowRiftUI : IDisposable
         {
             var hint = _activeTab switch
             {
-                PointCenterTab.Rift => "天外天垓 · 熊站优先 / 雀巢补全",
-                PointCenterTab.Afk => "国服挂机 S 怪 · 熊站优先 / 雀巢补全",
+                PointCenterTab.Rift => "天外天垓 · 熊站优先 / 雀巢合验",
+                PointCenterTab.Afk => "国服挂机 S 怪 · 熊站优先 / 雀巢合验",
                 PointCenterTab.Kirlirger => "奥阔帕恰山 · 新月薄雾窗口",
                 _ => "5.0 ~ 7.0 SS 前置与本体位置播报",
             };

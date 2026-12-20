@@ -290,8 +290,18 @@ public sealed partial class HuntPointMacroUI
                     ImGui.SetKeyboardFocusHere();
                     _focusTriggerRow = -1;
                 }
-                if (ImGui.InputTextWithHint("##TriggerName", "输入角色名", ref name, 128))
-                    SetTriggerDraft(i, person with { Name = name });
+                if (ImGui.InputTextWithHint("##TriggerName", "角色名（ID 服 / 服 ID）", ref name, 128))
+                {
+                    if (HuntTriggerThanks.TryParseNameAndWorld(name, _thanksCatalog, out var parsedName, out var parsedWid, out var parsedWorld))
+                    {
+                        SetTriggerDraft(i, new(parsedName, parsedWid, parsedWorld));
+                        _thanksStatus = $"已识别：{parsedName}@{parsedWorld}";
+                    }
+                    else
+                    {
+                        SetTriggerDraft(i, person with { Name = name });
+                    }
+                }
                 enter |= ImGui.IsItemDeactivated() && (ImGui.IsKeyPressed(ImGuiKey.Enter) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter));
                 Remember("trigger-name:" + i);
                 if (!stacked) ImGui.SameLine();

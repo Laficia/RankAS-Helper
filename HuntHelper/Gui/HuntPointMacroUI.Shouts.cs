@@ -14,7 +14,7 @@ public sealed partial class HuntPointMacroUI
     internal Action<string>? WriteRiftMacro { get; set; }
     private static readonly (string Label, (string Key, string Label)[] Items)[] ShoutGroups =
     [
-        ("报点", [("a", "A 报点"), ("s", "S 报点"), ("current", "当前站"), ("rift", "狭缝点位"), ("split", "分流宏")]),
+        ("报点", [("a", "A 报点"), ("s", "S 报点"), ("current", "当前站"), ("rift", "狭缝点位"), ("split", "分流宏"), ("queue", "排队宏")]),
         ("报时", [("unset", "未定"), ("et", "ET"), ("lt", "LT"), ("countdown", "LT 倒计时")]),
         ("感谢", [("thanks", "感谢触发"), ("joint", "共同触发")])
     ];
@@ -71,6 +71,7 @@ public sealed partial class HuntPointMacroUI
         "joint" => defaults ? HuntPointMacroSettings.DefaultJointThanksTemplate : _settings.JointThanksTemplate,
         "rift" => defaults ? HuntPointMacroSettings.DefaultRiftMacro : ReadRiftMacro?.Invoke() ?? HuntPointMacroSettings.DefaultRiftMacro,
         "split" => defaults ? HuntPointMacroSettings.DefaultSplitMacro : (string.IsNullOrWhiteSpace(_settings.SplitShoutTemplate) ? HuntPointMacroSettings.DefaultSplitMacro : _settings.SplitShoutTemplate),
+        "queue" => defaults ? HuntPointMacroSettings.DefaultQueueShoutMacro : (string.IsNullOrWhiteSpace(_settings.QueueShoutTemplate) ? HuntPointMacroSettings.DefaultQueueShoutMacro : _settings.QueueShoutTemplate),
         _ => !defaults && _settings.ReportTemplates.TryGetValue(key, out var value) ? value : HuntSTrainTemplates.DefaultReport(key),
     };
 
@@ -82,6 +83,7 @@ public sealed partial class HuntPointMacroUI
             case "s": _settings.S = value; break;
             case "current": _settings.CurrentCallTemplate = value; break;
             case "split": _settings.SplitShoutTemplate = value; break;
+            case "queue": _settings.QueueShoutTemplate = value; break;
             case "thanks": _settings.TriggerThanksTemplate = value; break;
             case "joint": _settings.JointThanksTemplate = value; break;
             default:
@@ -135,14 +137,17 @@ public sealed partial class HuntPointMacroUI
         }
         bool timed = key is "et" or "lt" or "countdown";
         if (timed && !draft.Contains("<时间>")) { _shoutError = "请保留 <时间>，用于填入开怪时间。"; return; }
-        if (!timed && draft.Contains("<时间>") || draft.Contains("<名单>") || draft.Contains("<ID>", StringComparison.OrdinalIgnoreCase))
+        if ((!timed && key != "queue" && draft.Contains("<时间>")) || draft.Contains("<名单>") || draft.Contains("<ID>", StringComparison.OrdinalIgnoreCase))
         { _shoutError = "该模板不支持这些时间或名单变量。"; return; }
         try
         {
-            var example = HuntPointMacro.ExampleText(draft.Replace("<时间>", "12:30"), key == "a" ? "A" : "S");
+            var previewDraft = key == "queue"
+                ? draft.Replace("<人数>", "35").Replace("<时间>", "2分钟").Replace("<目标服>", "红茶川")
+                : draft.Replace("<时间>", "12:30");
+            var example = HuntPointMacro.ExampleText(previewDraft, key == "a" ? "A" : "S");
             var lines = HuntPointChatDelivery.Build(HuntPointMacro.Expand(example.Replace("<flag>", "点位", StringComparison.OrdinalIgnoreCase), null, "S", 0));
             if (!lines.Any(l => !l.IsWaitOnly)) { _shoutError = "请填写喊话内容。"; return; }
-            if (key is not ("a" or "s" or "rift" or "split") && (lines.Count != 1 ||
+            if (key is not ("a" or "s" or "rift" or "split" or "queue") && (lines.Count != 1 ||
                 !HuntPointMacro.IsChatCommand(lines[0].Channel) || lines[0].WaitSeconds > 0))
             { _shoutError = "请填写单行聊天宏，如 /sh 喊话内容。"; return; }
             _shoutPreview = example;
@@ -227,6 +232,7 @@ public sealed partial class HuntPointMacroUI
             "current" or "unset" => "游戏实时替换：<t> 当前目标  <targethpp> 目标血量  <pos> 当前位置  <hpp> 自身血量",
             "rift" => "<记录服务器> 狭缝所在服  <flag> 狭缝点位 ｜游戏实时替换：<pos>",
             "split" => "点击 S 车顶部「分流宏」按钮发送，支持多行与 <wait.N> ｜游戏实时：<pos> <t>",
+            "queue" => "点击跨服排队/队尾胶囊发送。<人数> 当前排队/队尾人数  <时间> 预计等待（如 2分钟 / 45秒）  <目标服> 目标服务器",
             "s" => "用于 S 车坐标和下一站。<服务器> 同服显示本地  <名字> 怪名  <flag> 点位 ｜游戏实时：<t> <targethpp> <pos>",
             _ => "<服务器> 同服显示本地  <名字> 怪名  <flag> 记录点位 ｜游戏实时：<t> <targethpp> <pos>",
         };
@@ -237,6 +243,7 @@ public sealed partial class HuntPointMacroUI
             "current" or "unset" => [("<t>", "当前目标（游戏实时替换）"), ("<targethpp>", "目标血量%（游戏实时替换）"), ("<pos>", "玩家当前位置（游戏实时替换）"), ("<hpp>", "自身血量%（游戏实时替换）")],
             "rift" => [("<记录服务器>", "狭缝所在服务器"), ("<flag>", "狭缝点位链接"), ("<pos>", "玩家当前位置（游戏实时替换）")],
             "split" => [("<wait.2>", "延迟2秒再发下一行"), ("<pos>", "玩家当前位置（游戏实时替换）"), ("<t>", "当前目标（游戏实时替换）")],
+            "queue" => [("<人数>", "排队/队尾人数"), ("<时间>", "预计等待时间（如 2分钟）"), ("<目标服>", "目标服务器名"), ("<wait.2>", "延迟2秒再发下一行")],
             _ => [("<名字>", "记录怪物名"), ("<服务器>", "同服显示本地"), ("<flag>", "记录点位链接"), ("<t>", "当前目标（游戏实时替换）"), ("<targethpp>", "目标血量%（游戏实时替换）"), ("<pos>", "玩家当前位置（游戏实时替换）")],
         };
         var draft = _shoutDrafts.GetValueOrDefault(key) ?? ShoutText(key);

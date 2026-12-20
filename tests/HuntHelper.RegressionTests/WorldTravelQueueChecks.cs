@@ -89,6 +89,8 @@ internal static class WorldTravelQueueChecks
         var later = model.Estimate(default, 1177, "海猫茶屋", 1173, "宇宙和音", 0, 40_000, utc);
         if (later.EstimatedSeconds >= start.EstimatedSeconds || later.QueueProgress <= 0f)
             throw new Exception($"Manual tail should count down over time: start={start.EstimatedSeconds} later={later.EstimatedSeconds}");
+        if (later.QueuePosition >= 120 || later.QueuePosition <= 0 || !later.ChipText.Contains($"队尾 {later.QueuePosition}"))
+            throw new Exception($"Manual tail position should decrease over time: start={start.QueuePosition} later={later.QueuePosition} chip={later.ChipText}");
 
         // Clear manually -> resets immediately to zero.
         model.ClearManualTail();

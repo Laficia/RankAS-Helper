@@ -124,7 +124,7 @@ internal sealed partial class NarrowRiftUI
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(cooldown > 0
                 ? $"刚刚已同步，{cooldown} 秒后可再次手动刷新（5 分钟共享缓存）"
-                : $"熊站优先查询，超限或无数据时自动由雀巢补全{(_kirlSnapshot?.SourceSummary is { Length: > 0 } src ? $"\n本次来源：{src}" : "")}");
+                : $"熊站优先，单点不再查雀巢；超限或仍剩多点时自动结合雀巢取交集{(_kirlSnapshot?.SourceSummary is { Length: > 0 } src ? $"\n本次来源：{src}" : "")}");
 
         if (stamp.Length > 0)
         {
@@ -161,7 +161,7 @@ internal sealed partial class NarrowRiftUI
             ImGui.PushStyleColor(ImGuiCol.Border, CardBorderColor);
             if (ImGui.BeginChild("##KirlLoadingBox", new Vector2(-1, bodyHeight), true))
             {
-                var msg = loading ? "正在拉取奥阔帕恰山奇里格实时排点（熊站优先 · 雀巢补全 · 5 分钟共享缓存）…" : "点击右上角「刷新」加载奥山奇里格点位地图";
+                var msg = loading ? "正在拉取奥阔帕恰山奇里格实时排点（熊站优先 · 多点合验雀巢 · 5 分钟共享缓存）…" : "点击右上角「刷新」加载奥山奇里格点位地图";
                 var a = ImGui.GetContentRegionAvail();
                 ImGui.SetCursorPos(new Vector2(MathF.Max(12f, (a.X - ImGui.CalcTextSize(msg).X) * 0.5f), a.Y * 0.44f));
                 ImGui.TextUnformatted(msg);

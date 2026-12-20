@@ -10,14 +10,16 @@ using HuntHelper.Utilities;
 namespace HuntHelper.Managers;
 
 /// <summary>
-/// Bear-first, Nest-fallback S-rank timer and spawn-point engine.
+/// Bear-first, dual-source cross-checked S-rank timer and spawn-point engine.
 /// - Timers: 1 lightweight GET per mob from Nest (~13 KB for all 28 CN worlds, 5-min shared cache).
 /// - Static spawn coordinates: 1 GET per zone from Nest (~4 KB, 6-hour static cache).
 /// - Spawn point exclusions:
 ///     1. Bear Tracker (/public/huntmap) first, with strict polite limits: 5-min cache, max 2 concurrent,
 ///        max 8 cold queries per fetch, and automatic circuit-breaker when RateLimit-Remaining &lt;= 6 or 429/503.
-///     2. Nest local exclusion fallback ONLY for worlds not covered by Bear (0 Nest history requests when Bear
-///        covers all open worlds!), using full-cycle rank=B + adaptive early-stop rank=A + golden rule.
+///     2. Nest local exclusion (full-cycle rank=B + adaptive early-stop rank=A + golden rule) is queried ONLY for
+///        worlds not covered by Bear OR worlds where Bear still leaves &gt;= 2 candidate points. When both sources
+///        return points, their intersection is used (falling back to Bear if completely disjoint), so single-point
+///        Bear hits trigger 0 Nest history requests while missed kills on either side are automatically eliminated.
 /// </summary>
 public sealed class NestDirectSpotService : IDisposable
 {
@@ -136,7 +138,7 @@ public sealed class NestDirectSpotService : IDisposable
             }
 
             var budget = new ColdBearBudget(MaxColdBearQueriesPerFetch);
-            var (greensByScope, ptsFromCache, bearHits, nestHits) = await ComputeGreenPointsDualSourceAsync(
+            var (greensByScope, ptsFromCache, bearHits, nestHits, crossCheckHits) = await ComputeGreenPointsDualSourceAsync(
                 NarrowRiftBucketClient.HuntKey, NarrowRiftBucketClient.TerritoryId, sPts, targets, now, forceRefresh, budget, token).ConfigureAwait(false);
 
             var openStops = new List<RiftBucketStopRow>();
@@ -254,7 +256,7 @@ public sealed class NestDirectSpotService : IDisposable
                 openStops, activePts, multiPt, unmappedOpen, cooling, unknown,
                 totalForced, totalOpen, rows.Count,
                 WarningNote: null,
-                SourceSummary: FormatSourceSummary(bearHits, nestHits, targets.Count));
+                SourceSummary: FormatSourceSummary(bearHits, nestHits, targets.Count, crossCheckHits));
         }
     }
 
@@ -287,7 +289,7 @@ public sealed class NestDirectSpotService : IDisposable
             var sharedBearBudget = new ColdBearBudget(MaxColdBearQueriesPerFetch);
             var blocks = new List<AfkSpotZoneBlock>(AfkSpotClient.AfkHunts.Count);
             var nearest = new List<AfkSpotNearestPreview>();
-            int totalBear = 0, totalNest = 0, totalTargets = 0;
+            int totalBear = 0, totalNest = 0, totalCrossCheck = 0, totalTargets = 0;
 
             var blockTasks = AfkSpotClient.AfkHunts.Select(async hunt =>
             {
@@ -295,7 +297,7 @@ public sealed class NestDirectSpotService : IDisposable
                 var tDoc = timerDocs[hunt.HuntKey];
                 if (tDoc == null)
                     return (Block: new AfkSpotZoneBlock(hunt, 41f, sPts, [], [], 0, 0, 0, [], []),
-                        Cooling: new List<AfkSpotNearestPreview>(), Bear: 0, Nest: 0, Targets: 0);
+                        Cooling: new List<AfkSpotNearestPreview>(), Bear: 0, Nest: 0, CrossCheck: 0, Targets: 0);
 
                 var rows = ParseMobTimers(tDoc.RootElement, dcs);
                 var activeRows = new List<ParsedTimerRow>();
@@ -328,7 +330,7 @@ public sealed class NestDirectSpotService : IDisposable
                     }
                 }
 
-                var (greensByScope, _, bearHits, nestHits) = await ComputeGreenPointsDualSourceAsync(
+                var (greensByScope, _, bearHits, nestHits, crossCheckHits) = await ComputeGreenPointsDualSourceAsync(
                     hunt.HuntKey, hunt.TerritoryId, sPts, activeRows, now, forceRefresh, sharedBearBudget, token).ConfigureAwait(false);
 
                 var worldItems = new List<(AfkSpotWorldEntry Entry, IReadOnlyList<AfkSpotPointCoord> Greens)>();
@@ -425,7 +427,7 @@ public sealed class NestDirectSpotService : IDisposable
 
                 var block = new AfkSpotZoneBlock(hunt, 41f, sPts, activePoints, multiPt,
                     openCount, forcedCount, soonCount, zoneCooling, unmappedOpen);
-                return (Block: block, Cooling: zoneCooling, Bear: bearHits, Nest: nestHits, Targets: activeRows.Count);
+                return (Block: block, Cooling: zoneCooling, Bear: bearHits, Nest: nestHits, CrossCheck: crossCheckHits, Targets: activeRows.Count);
             }).ToArray();
 
             var built = await Task.WhenAll(blockTasks).ConfigureAwait(false);
@@ -435,13 +437,14 @@ public sealed class NestDirectSpotService : IDisposable
                 nearest.AddRange(item.Cooling);
                 totalBear += item.Bear;
                 totalNest += item.Nest;
+                totalCrossCheck += item.CrossCheck;
                 totalTargets += item.Targets;
             }
 
             nearest.Sort((a, b) => a.RemainingSec.CompareTo(b.RemainingSec));
             var warning = missing > 0 ? $"部分挂机地图计时暂不可用（{missing}/{AfkSpotClient.AfkHunts.Count}）" : null;
             return new AfkSpotSnapshot(now, FormatScope(dcs), includeSoon, blocks, nearest.Take(6).ToList(),
-                warning, FormatSourceSummary(totalBear, totalNest, totalTargets));
+                warning, FormatSourceSummary(totalBear, totalNest, totalTargets, totalCrossCheck));
         }
         finally
         {
@@ -472,7 +475,7 @@ public sealed class NestDirectSpotService : IDisposable
             var rows = ParseMobTimers(timersDoc.RootElement, dcs);
             var targets = rows.Where(r => r.WindowStart is { } ws && now >= ws && r.AnchorAt.HasValue).ToList();
             var budget = new ColdBearBudget(MaxColdBearQueriesPerFetch);
-            var (greensByScope, _, bearHits, nestHits) = await ComputeGreenPointsDualSourceAsync(
+            var (greensByScope, _, bearHits, nestHits, crossCheckHits) = await ComputeGreenPointsDualSourceAsync(
                 KirlirgerClient.HuntKey, KirlirgerClient.TerritoryId, sPts, targets, now, forceRefresh, budget, token).ConfigureAwait(false);
 
             var evalAt = nextWindows.Count > 0 && nextWindows[0].Begin > now ? nextWindows[0].Begin : now;
@@ -581,7 +584,7 @@ public sealed class NestDirectSpotService : IDisposable
             return new KirlirgerSnapshot(now, FormatScope(dcs), 0, nextWindows, dcBlocks,
                 totalForced, totalOpenOrForced, allStatuses.Count,
                 41f, sPts, activePts, multiPt, null, cooling, unmappedOpen, unknown,
-                SourceSummary: FormatSourceSummary(bearHits, nestHits, targets.Count));
+                SourceSummary: FormatSourceSummary(bearHits, nestHits, targets.Count, crossCheckHits));
         }
     }
 
@@ -595,13 +598,15 @@ public sealed class NestDirectSpotService : IDisposable
     }
 
     /// <summary>
-    /// Bear-first, Nest-fallback green point resolver:
+    /// Bear-first, dual-source cross-checked green point resolver:
     /// 1) Queries Bear Tracker first (prioritizing highest-progress worlds; cached hits are free;
     ///    cold queries strictly capped by ColdBearBudget + RateLimit-Remaining reserve).
-    /// 2) Only worlds not resolved by Bear are sent to Nest local exclusion (0 Nest history requests
-    ///    when Bear covers all active worlds!).
+    /// 2) Queries Nest local exclusion for worlds not resolved by Bear AND worlds where Bear still
+    ///    leaves &gt;= 2 candidate points (0 Nest history requests when Bear resolves everything to 1 point!).
+    /// 3) When both sources have data for a world, intersects their canonical point sets to eliminate
+    ///    single-side missed kills; if completely disjoint, falls back to Bear-first.
     /// </summary>
-    private async Task<(Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> Greens, bool AllCached, int BearHits, int NestHits)>
+    private async Task<(Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> Greens, bool AllCached, int BearHits, int NestHits, int CrossCheckHits)>
         ComputeGreenPointsDualSourceAsync(
             string huntKey,
             uint territoryId,
@@ -614,7 +619,7 @@ public sealed class NestDirectSpotService : IDisposable
     {
         var result = new Dictionary<(string, uint), IReadOnlyList<AfkSpotPointCoord>>();
         if (sPts.Count == 0 || targets.Count == 0)
-            return (result, true, 0, 0);
+            return (result, true, 0, 0, 0);
 
         // Prioritize Forced > highest progress Open > Soon so polite Bear cold quota serves the hottest worlds first
         var prioritized = targets
@@ -624,7 +629,8 @@ public sealed class NestDirectSpotService : IDisposable
 
         var allFromCache = true;
         var bearHits = 0;
-        var nestFallbackTargets = new List<ParsedTimerRow>();
+        var nestTargets = new List<ParsedTimerRow>();
+        var bearMultiKeys = new HashSet<(string, uint)>();
 
         if (!string.IsNullOrEmpty(_bearHuntMapUrl))
         {
@@ -642,7 +648,7 @@ public sealed class NestDirectSpotService : IDisposable
                 }
                 else
                 {
-                    nestFallbackTargets.Add(t);
+                    nestTargets.Add(t);
                 }
             }
 
@@ -658,12 +664,19 @@ public sealed class NestDirectSpotService : IDisposable
                         var aligned = res.Doc != null ? ParseAndAlignBearSpawnPoints(res.Doc.RootElement, sPts) : null;
                         if (aligned is { Count: > 0 })
                         {
-                            result[(t.WorldName, t.DisplayInstance)] = aligned;
+                            var key = (t.WorldName, t.DisplayInstance);
+                            result[key] = aligned;
                             bearHits++;
+                            // Only cross-check Nest when Bear still has >= 2 candidate points (zero extra Nest load on locked single-point worlds).
+                            if (aligned.Count >= 2 && t.AnchorAt.HasValue)
+                            {
+                                bearMultiKeys.Add(key);
+                                nestTargets.Add(t);
+                            }
                         }
                         else
                         {
-                            nestFallbackTargets.Add(t);
+                            nestTargets.Add(t);
                         }
                     }
                 }
@@ -671,11 +684,12 @@ public sealed class NestDirectSpotService : IDisposable
         }
         else
         {
-            nestFallbackTargets.AddRange(prioritized);
+            nestTargets.AddRange(prioritized);
         }
 
         var nestHits = 0;
-        if (nestFallbackTargets.Count > 0)
+        var crossCheckHits = 0;
+        if (nestTargets.Count > 0)
         {
             var (liveSnapDoc, liveCached) = await _cache.GetJsonOptionalAsync($"{_baseUrl}/api/hunts/snapshot?all_worlds=1&type=hunt", forceRefresh, token).ConfigureAwait(false);
             allFromCache &= liveCached;
@@ -686,11 +700,19 @@ public sealed class NestDirectSpotService : IDisposable
             }
 
             var (nestGreens, histCached) = await ComputeGreenPointsFromNestAsync(
-                territoryId, sPts, nestFallbackTargets, liveObs, forceRefresh, token).ConfigureAwait(false);
+                territoryId, sPts, nestTargets, liveObs, forceRefresh, token).ConfigureAwait(false);
             allFromCache &= histCached;
             foreach (var kv in nestGreens)
             {
-                if (kv.Value.Count > 0)
+                if (kv.Value.Count == 0) continue;
+                if (bearMultiKeys.Contains(kv.Key) && result.TryGetValue(kv.Key, out var bearPts))
+                {
+                    var combined = CombineDualSourcePoints(bearPts, kv.Value);
+                    result[kv.Key] = combined;
+                    if (combined.Count < bearPts.Count)
+                        crossCheckHits++;
+                }
+                else
                 {
                     result[kv.Key] = kv.Value;
                     nestHits++;
@@ -698,7 +720,35 @@ public sealed class NestDirectSpotService : IDisposable
             }
         }
 
-        return (result, allFromCache, bearHits, nestHits);
+        return (result, allFromCache, bearHits, nestHits, crossCheckHits);
+    }
+
+    /// <summary>
+    /// Combines canonical S-rank candidate point sets from Bear Tracker and Nest.
+    /// Intersects both sets when both are non-empty so a missed A/B kill on either side is eliminated;
+    /// if they are completely disjoint (conflicting stale/bad data), falls back to Bear-first.
+    /// </summary>
+    public static IReadOnlyList<AfkSpotPointCoord> CombineDualSourcePoints(
+        IReadOnlyList<AfkSpotPointCoord>? bearPoints,
+        IReadOnlyList<AfkSpotPointCoord>? nestPoints)
+    {
+        var hasBear = bearPoints is { Count: > 0 };
+        var hasNest = nestPoints is { Count: > 0 };
+        if (!hasBear) return hasNest ? nestPoints! : Array.Empty<AfkSpotPointCoord>();
+        if (!hasNest) return bearPoints!;
+
+        var nestIds = new HashSet<int>(nestPoints!.Count);
+        for (int i = 0; i < nestPoints.Count; i++)
+            nestIds.Add(nestPoints[i].Id);
+
+        var intersection = new List<AfkSpotPointCoord>(Math.Min(bearPoints!.Count, nestPoints.Count));
+        for (int i = 0; i < bearPoints.Count; i++)
+        {
+            if (nestIds.Contains(bearPoints[i].Id))
+                intersection.Add(bearPoints[i]);
+        }
+
+        return intersection.Count > 0 ? intersection : bearPoints;
     }
 
     private static double PriorityScore(ParsedTimerRow row, DateTimeOffset now)
@@ -767,11 +817,17 @@ public sealed class NestDirectSpotService : IDisposable
         return best;
     }
 
-    private static string FormatSourceSummary(int bearHits, int nestHits, int totalTargets)
+    private static string FormatSourceSummary(int bearHits, int nestHits, int totalTargets, int crossCheckHits = 0)
     {
         if (totalTargets <= 0) return "熊站优先 · 5分钟缓存";
-        if (bearHits > 0 && nestHits == 0) return $"熊站直连 {bearHits}/{totalTargets}";
-        if (bearHits > 0 && nestHits > 0) return $"熊站 {bearHits} + 雀巢 {nestHits}";
+        if (bearHits > 0 && nestHits == 0)
+            return crossCheckHits > 0
+                ? $"熊站直连 {bearHits}/{totalTargets}（雀巢合验 {crossCheckHits}）"
+                : $"熊站直连 {bearHits}/{totalTargets}";
+        if (bearHits > 0 && nestHits > 0)
+            return crossCheckHits > 0
+                ? $"熊站 {bearHits}（合验 {crossCheckHits}）+ 雀巢 {nestHits}"
+                : $"熊站 {bearHits} + 雀巢 {nestHits}";
         if (nestHits > 0) return $"雀巢补全 {nestHits}/{totalTargets}";
         return "熊站优先 · 5分钟缓存";
     }

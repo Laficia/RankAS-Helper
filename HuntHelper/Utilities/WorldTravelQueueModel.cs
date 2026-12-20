@@ -47,7 +47,9 @@ internal readonly record struct WorldTravelQueueEstimate(
     int LowSeconds,
     int HighSeconds,
     float QueueProgress,
-    int SampleCount)
+    int SampleCount,
+    int QueuePosition = 0,
+    string DestinationWorld = "")
 {
     internal static readonly WorldTravelQueueEstimate Empty = new(
         false, WorldTravelQueueLevel.Smooth, string.Empty, string.Empty, string.Empty, 0, 0, 0, 0f, 0);
@@ -359,6 +361,7 @@ internal sealed class WorldTravelQueueModel
             {
                 var displayRem = remaining >= 20 ? RoundDisplaySeconds(remaining) : remaining;
                 var shortDur = FormatShortDuration(displayRem);
+                var remainingPos = ComputeRemainingManualTail(remaining);
                 var progress = Math.Clamp((float)elapsed / Math.Max(1f, _manualTailTotalSeconds), 0f, 1f);
                 var destName = !string.IsNullOrWhiteSpace(_manualTailWorldName)
                     ? _manualTailWorldName
@@ -371,13 +374,14 @@ internal sealed class WorldTravelQueueModel
                 var high = Math.Max(low + 5, RoundDisplaySeconds((int)Math.Round(remaining * 1.25)));
                 var tip =
                     $"队尾人数估算 → {destLabel}\n" +
-                    $"队尾人数：{_manualTailPosition} 人（约 {_manualTailRate:F1} 人/秒）\n" +
+                    $"队尾人数：约 {remainingPos} / {_manualTailPosition} 人（约 {_manualTailRate:F1} 人/秒）\n" +
                     $"预计耗时：约 {FormatLongDuration(displayRem)}（已过 {FormatLongDuration(elapsed)}）\n" +
                     $"右键可重输人数或归零";
                 return new WorldTravelQueueEstimate(
                     true, WorldTravelQueueLevel.Moderate,
-                    $"队尾 {_manualTailPosition} · ~{shortDur}", $"尾{_manualTailPosition} ~{shortDur}", tip,
-                    displayRem, low, high, progress, _samples.Count);
+                    $"队尾 {remainingPos} · ~{shortDur}", $"尾{remainingPos} ~{shortDur}", tip,
+                    displayRem, low, high, progress, _samples.Count,
+                    remainingPos, destName);
             }
         }
 
@@ -432,7 +436,8 @@ internal sealed class WorldTravelQueueModel
                 return new WorldTravelQueueEstimate(
                     true, WorldTravelQueueLevel.Queuing,
                     $"排队中 ~{serverShort}", $"~{serverShort}", serverTip,
-                    serverDisplay, serverLow, serverHigh, 0.25f, _samples.Count);
+                    serverDisplay, serverLow, serverHigh, 0.25f, _samples.Count,
+                    0, destName);
             }
 
             if (_manualTailPosition > 0)
@@ -442,18 +447,20 @@ internal sealed class WorldTravelQueueModel
                 if (manualRem > 0)
                 {
                     var manualDisplay = manualRem >= 20 ? RoundDisplaySeconds(manualRem) : manualRem;
+                    var manualRemPos = ComputeRemainingManualTail(manualRem);
                     var manualLow = Math.Max(3, RoundDisplaySeconds((int)Math.Round(manualRem * 0.8)));
                     var manualHigh = Math.Max(manualLow + 5, RoundDisplaySeconds((int)Math.Round(manualRem * 1.25)));
                     var manualShort = FormatShortDuration(manualDisplay);
                     var manualProgress = Math.Clamp((float)manualElapsed / Math.Max(1f, _manualTailTotalSeconds), 0f, 1f);
                     var manualTip =
                         $"跨服排队实时追踪 → {destName}\n" +
-                        $"参考队尾：{_manualTailPosition} 人（约 {_manualTailRate:F1} 人/秒，已等 {FormatLongDuration(elapsedSec)}）\n" +
+                        $"参考队尾：约 {manualRemPos} / {_manualTailPosition} 人（约 {_manualTailRate:F1} 人/秒，已等 {FormatLongDuration(elapsedSec)}）\n" +
                         $"预计剩余：约 {FormatLongDuration(manualDisplay)}（区间 {FormatShortDuration(manualLow)}～{FormatShortDuration(manualHigh)}）";
                     return new WorldTravelQueueEstimate(
                         true, WorldTravelQueueLevel.Queuing,
-                        $"排队 尾{_manualTailPosition} · ~{manualShort}", $"尾{_manualTailPosition} ~{manualShort}", manualTip,
-                        manualDisplay, manualLow, manualHigh, manualProgress, _samples.Count);
+                        $"排队 尾{manualRemPos} · ~{manualShort}", $"尾{manualRemPos} ~{manualShort}", manualTip,
+                        manualDisplay, manualLow, manualHigh, manualProgress, _samples.Count,
+                        manualRemPos, destName);
                 }
                 ClearManualTail();
             }
@@ -466,7 +473,8 @@ internal sealed class WorldTravelQueueModel
             return new WorldTravelQueueEstimate(
                 true, WorldTravelQueueLevel.Queuing,
                 $"排队中 · {waitedShort}", $"已等{waitedShort}", pendingTip,
-                0, 0, 0, 0f, _samples.Count);
+                0, 0, 0, 0f, _samples.Count,
+                0, destName);
         }
 
         // Estimate remaining seconds purely from live queue position, measured drop rate and server estimate.
@@ -517,7 +525,34 @@ internal sealed class WorldTravelQueueModel
         return new WorldTravelQueueEstimate(
             true, WorldTravelQueueLevel.Queuing,
             chipText, compactText, tooltip,
-            displayRem, low, high, progress, _samples.Count);
+            displayRem, low, high, progress, _samples.Count,
+            (int)pos, destName);
+    }
+
+    private int ComputeRemainingManualTail(int remainingSeconds) =>
+        Math.Clamp((int)Math.Ceiling(_manualTailPosition * (remainingSeconds / (double)Math.Max(1, _manualTailTotalSeconds))), 1, _manualTailPosition);
+
+    internal static string FormatMacroWait(int seconds)
+    {
+        if (seconds <= 0) return "即将完成";
+        if (seconds < 60) return $"{seconds}秒";
+        return $"{(int)Math.Ceiling(seconds / 60.0)}分钟";
+    }
+
+    internal static string RenderQueueShout(string template, WorldTravelQueueEstimate est)
+    {
+        var raw = string.IsNullOrWhiteSpace(template)
+            ? HuntPointMacroSettings.DefaultQueueShoutMacro
+            : template;
+        // Cap public shout text at 50+ to match the game's visible queue limit while keeping the ETA from the real count.
+        var countText = est.QueuePosition > 50 ? "50以上"
+            : est.QueuePosition > 0 ? est.QueuePosition.ToString() : "未知";
+        var timeText = FormatMacroWait(est.EstimatedSeconds);
+        var worldText = string.IsNullOrWhiteSpace(est.DestinationWorld) ? "目标服务器" : est.DestinationWorld;
+        return raw
+            .Replace("<人数>", countText, StringComparison.Ordinal)
+            .Replace("<时间>", timeText, StringComparison.Ordinal)
+            .Replace("<目标服>", worldText, StringComparison.Ordinal);
     }
 
     internal static int ComputePriorSeconds(

@@ -24,6 +24,8 @@ internal static class STrainPreRecordAndFilterChecks
         ("Pre-recorded Narrow-rift uses RiftMacro for coordinate send, next preview and next send", PreRecordedRiftUsesPointMacro),
         ("Triggering a queued pre-recorded S via live scan or Sonar promotes it even while recording is off", PromotePreRecordedWhenRecordingOff),
         ("Split shout template defaults cleanly and sends without requiring a selected hunt", SplitShoutMacroDefaultsAndSend),
+        ("Queue shout template formats position, rounded minutes/seconds and destination world", QueueShoutMacroFormatting),
+        ("Trigger paste parser extracts player ID and unique CN server match from shorthand input", TriggerPasteParsing),
     ];
 
     private sealed class StubHost : IChatGui, IGameGui
@@ -288,6 +290,51 @@ internal static class STrainPreRecordAndFilterChecks
         macros.SendTemplate(config.PointMacros.SplitShoutTemplate, null, "S");
         framework.Step();
         Check(host.Sent.Count == 1 && host.Sent[0].Text == HuntPointMacroSettings.DefaultSplitMacro);
+    }
+
+    private static void QueueShoutMacroFormatting()
+    {
+        var est90 = new WorldTravelQueueEstimate(true, WorldTravelQueueLevel.Moderate, "队尾 35 · ~1m30s", "尾35 ~1m30s", "", 90, 70, 115, 0.2f, 0, 35, "红茶川");
+        Check(WorldTravelQueueModel.RenderQueueShout(HuntPointMacroSettings.DefaultQueueShoutMacro, est90) == "/sh 队尾35 预计2分钟，大家请耐心等待");
+        var est45 = new WorldTravelQueueEstimate(true, WorldTravelQueueLevel.Queuing, "排队 #12 · ~45s", "#12 ~45s", "", 45, 35, 60, 0.4f, 0, 12, "银泪湖");
+        Check(WorldTravelQueueModel.RenderQueueShout("/sh <目标服>队尾<人数> 预计<时间>", est45) == "/sh 银泪湖队尾12 预计45秒");
+        Check(WorldTravelQueueModel.RenderQueueShout("   ", est90) == "/sh 队尾35 预计2分钟，大家请耐心等待");
+        var est60 = new WorldTravelQueueEstimate(true, WorldTravelQueueLevel.Moderate, "队尾 60 · ~3m", "尾60 ~3m", "", 180, 145, 225, 0.1f, 0, 60, "红茶川");
+        Check(WorldTravelQueueModel.RenderQueueShout(HuntPointMacroSettings.DefaultQueueShoutMacro, est60) == "/sh 队尾50以上 预计3分钟，大家请耐心等待");
+        var est50 = new WorldTravelQueueEstimate(true, WorldTravelQueueLevel.Moderate, "队尾 50 · ~2m30s", "尾50 ~2m30s", "", 150, 120, 190, 0.1f, 0, 50, "红茶川");
+        Check(WorldTravelQueueModel.RenderQueueShout(HuntPointMacroSettings.DefaultQueueShoutMacro, est50) == "/sh 队尾50 预计3分钟，大家请耐心等待");
+    }
+
+    private static void TriggerPasteParsing()
+    {
+        var catalog = HuntFinderWorldCatalog.ForTriggerThanks([
+            new HuntTrainWorld(1167, "沃仙曦染", "陆行鸟", 0),
+            new HuntTrainWorld(1201, "红茶川", "豆豆柴", 0),
+            new HuntTrainWorld(1183, "银泪湖", "豆豆柴", 0),
+            new HuntTrainWorld(1076, "白金幻象", "莫古力", 0),
+            new HuntTrainWorld(1172, "白银乡", "莫古力", 0),
+            new HuntTrainWorld(1171, "梦羽宝境", "莫古力", 0),
+        ], chineseRegion: true);
+
+        Check(HuntTriggerThanks.TryParseNameAndWorld("欢年眷 沃仙", catalog, out var name, out var wid, out var wname) &&
+              name == "欢年眷" && wid == 1167 && wname == "沃仙曦染");
+        Check(HuntTriggerThanks.TryParseNameAndWorld("欢年眷　红茶", catalog, out name, out wid, out wname) &&
+              name == "欢年眷" && wid == 1201 && wname == "红茶川");
+        Check(HuntTriggerThanks.TryParseNameAndWorld("欢年眷@白金", catalog, out name, out wid, out wname) &&
+              name == "欢年眷" && wid == 1076 && wname == "白金幻象");
+        Check(HuntTriggerThanks.TryParseNameAndWorld("欢年眷@沃仙曦染", catalog, out name, out wid, out wname) &&
+              name == "欢年眷" && wid == 1167 && wname == "沃仙曦染");
+        // Reversed "Server ID" order.
+        Check(HuntTriggerThanks.TryParseNameAndWorld("梦羽 传承录", catalog, out name, out wid, out wname) &&
+              name == "传承录" && wid == 1171 && wname == "梦羽宝境");
+        Check(HuntTriggerThanks.TryParseNameAndWorld("梦羽宝境　传承录", catalog, out name, out wid, out wname) &&
+              name == "传承录" && wid == 1171 && wname == "梦羽宝境");
+        Check(HuntTriggerThanks.TryParseNameAndWorld("沃仙@欢年眷", catalog, out name, out wid, out wname) &&
+              name == "欢年眷" && wid == 1167 && wname == "沃仙曦染");
+        // Plain names or ambiguous single-character suffixes must not be split.
+        Check(!HuntTriggerThanks.TryParseNameAndWorld("欢年眷", catalog, out _, out _, out _));
+        Check(!HuntTriggerThanks.TryParseNameAndWorld("欢年眷 白", catalog, out _, out _, out _));
+        Check(!HuntTriggerThanks.TryParseNameAndWorld("Foo Bar", catalog, out _, out _, out _));
     }
 
     private static void Check(bool condition)

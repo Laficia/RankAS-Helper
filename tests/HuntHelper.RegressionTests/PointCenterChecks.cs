@@ -15,6 +15,7 @@ internal static class PointCenterChecks
     [
         ("BearRiftWindow computes progress percent, forced status and maintenance cycle durations", RiftTriggerProgress),
         ("Bear-first dual-source engine prioritizes Bear, enforces polite rate-limit reserve and falls back to Nest cleanly", BearFirstDualSourceAndRateLimit),
+        ("Dual-source intersection narrows Bear multi-point worlds via Nest and falls back to Bear on disjoint conflict", DualSourceCrossCheckIntersection),
         ("Bear huntmap alignment strictly excludes non-S points such as Il Mheg B-rank spawn (29.35, 5.39)", BearAlignmentDropsNonSPoints),
         ("KirlirgerClient matches exact Eorzea New Moon Fog windows and fetches dual-source Urqopacha spawn points", KirlirgerWeatherAndCycles),
         ("SpotArrivalState enforces same-DC guard and orchestrates flight, lower retry, dismount landing and user cancel", SpotArrivalStateLifecycle),
@@ -55,6 +56,101 @@ internal static class PointCenterChecks
         var maintNow = baseTime.AddHours(79.5);
         var maintWin = new BearRiftWindow("延夏", 0, cycle, true, maintNow);
         Check(maintWin.IsForced(maintNow) && maintWin.ProgressDetail(maintNow).Contains("维护周期"));
+    }
+
+    private static void DualSourceCrossCheckIntersection()
+    {
+        // Unit checks on CombineDualSourcePoints
+        var p3 = new AfkSpotPointCoord(3, 13.28f, 10.44f);
+        var p4 = new AfkSpotPointCoord(4, 14.92f, 36.14f);
+        var p7 = new AfkSpotPointCoord(7, 19.31f, 9.82f);
+
+        // Single-side missed kill: Bear {3, 4}, Nest {3} -> {3}
+        var narrowed = NestDirectSpotService.CombineDualSourcePoints([p3, p4], [p3]);
+        Check(narrowed.Count == 1 && narrowed[0].Id == 3, "Expected intersection to narrow Bear {3,4} with Nest {3} -> {3}");
+
+        // Complementary exclusions: Bear {3, 7}, Nest {3, 4} -> {3}
+        var cross = NestDirectSpotService.CombineDualSourcePoints([p3, p7], [p3, p4]);
+        Check(cross.Count == 1 && cross[0].Id == 3, "Expected intersection {3,7} ∩ {3,4} -> {3}");
+
+        // Complete conflict: Bear {3}, Nest {4} -> Bear-first fallback {3}
+        var conflict = NestDirectSpotService.CombineDualSourcePoints([p3], [p4]);
+        Check(conflict.Count == 1 && conflict[0].Id == 3, "Expected Bear-first fallback when Bear and Nest are disjoint");
+
+        // End-to-end Moduna Narrow-rift scenario: Bear returns 2 points (#3 and #4),
+        // Nest has rank-A kill (伊塔总领 14.85, 36.26) eliminating #4 -> result converges to single point #3!
+        var now = new DateTimeOffset(2026, 12, 20, 11, 45, 0, TimeSpan.Zero);
+        var anchor = now.AddHours(-106);
+        var killA = now.AddDays(-2).ToUnixTimeMilliseconds();
+        var zone960 = """
+        {
+          "type": "zone",
+          "id": 960,
+          "spawn_points": [
+            { "x": 8.23, "y": 20.42, "eligible_ranks": ["S"] },
+            { "x": 11.93, "y": 22.02, "eligible_ranks": ["S"] },
+            { "x": 13.28, "y": 10.44, "eligible_ranks": ["S"] },
+            { "x": 14.92, "y": 36.14, "eligible_ranks": ["S"] }
+          ]
+        }
+        """;
+        var timers10622 = $$"""
+        {
+          "worlds": [
+            { "world": { "id": 1045, "name": "摩杜纳", "label": "MoDuNa", "dc": "猫小胖" }, "instance_count": 1,
+              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchor:O}}", "window_start": "{{anchor.AddHours(84):O}}", "window_end": "{{anchor.AddHours(132):O}}", "state": "window", "percent": 45.6 }] }
+          ]
+        }
+        """;
+        var nestHistHits = 0;
+        var handler = new DualSourceStubHandler((req, body) =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("/public/huntmap"))
+                return MakeJsonResp("""{"spawnPoints":[{"x":13.28,"y":10.44,"state":false},{"x":14.92,"y":36.14,"state":false}]}""", remaining: 18);
+            if (url.Contains("/api/hunts/zones/960")) return MakeJsonResp(zone960);
+            if (url.Contains("/api/hunts/mobs/10622/timers")) return MakeJsonResp(timers10622);
+            if (url.Contains("/api/hunts/snapshot")) return MakeJsonResp("""{"results":[]}""");
+            if (url.Contains("/api/hunts/history"))
+            {
+                nestHistHits++;
+                if (url.Contains("rank=A"))
+                {
+                    return MakeJsonResp($$"""
+                    {"hasMore":false,"results":[
+                      {"worldName":"摩杜纳","territoryId":"960","instance":"","x":"8.21","y":"20.32","lastUpdated":{{killA}},"rank":"A"},
+                      {"worldName":"摩杜纳","territoryId":"960","instance":"","x":"12.20","y":"22.12","lastUpdated":{{killA}},"rank":"A"},
+                      {"worldName":"摩杜纳","territoryId":"960","instance":"","x":"14.85","y":"36.26","lastUpdated":{{killA}},"rank":"A"}
+                    ]}
+                    """);
+                }
+                return MakeJsonResp("""{"hasMore":false,"results":[]}""");
+            }
+            return MakeJsonResp("{}");
+        });
+
+        using var rift = new NarrowRiftBucketClient(handler, NestDirectSpotService.DefaultNestBaseUrl, () => now);
+        var snap = rift.FetchAsync("猫小胖", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
+        Check(nestHistHits >= 1, "Expected Nest history cross-check when Bear returned >= 2 candidate points");
+        Check(snap.OpenStops.Count == 1 && snap.MultiPointWorlds.Count == 0,
+            $"Expected Moduna Narrow-rift to converge to 1 point, got {snap.OpenStops.Count} stops");
+        Check(snap.OpenStops[0].WorldName == "摩杜纳" && MathF.Abs(snap.OpenStops[0].X - 13.28f) < 0.01f && MathF.Abs(snap.OpenStops[0].Y - 10.44f) < 0.01f);
+        Check(snap.SourceSummary == "熊站直连 1/1（雀巢合验 1）", $"Unexpected SourceSummary: {snap.SourceSummary}");
+
+        // If Nest history fails completely (degrades to full canonical set), Bear's {3,4} stays untouched and no false cross-check count is reported.
+        var failNestHandler = new DualSourceStubHandler((req, _) =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("/public/huntmap"))
+                return MakeJsonResp("""{"spawnPoints":[{"x":13.28,"y":10.44,"state":false},{"x":14.92,"y":36.14,"state":false}]}""", remaining: 18);
+            if (url.Contains("/api/hunts/zones/960")) return MakeJsonResp(zone960);
+            if (url.Contains("/api/hunts/mobs/10622/timers")) return MakeJsonResp(timers10622);
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        });
+        using var riftFail = new NarrowRiftBucketClient(failNestHandler, NestDirectSpotService.DefaultNestBaseUrl, () => now);
+        var snapFail = riftFail.FetchAsync("猫小胖", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
+        Check(snapFail.OpenStops.Count == 2 && snapFail.SourceSummary == "熊站直连 1/1",
+            $"Expected untouched Bear 2 points on Nest failure, got {snapFail.OpenStops.Count} ({snapFail.SourceSummary})");
     }
 
     private static void BearAlignmentDropsNonSPoints()

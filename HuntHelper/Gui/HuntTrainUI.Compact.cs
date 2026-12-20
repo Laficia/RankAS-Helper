@@ -824,10 +824,32 @@ public partial class HuntTrainUI
 
         var size = new Vector2(width, height);
         var min = ImGui.GetCursorScreenPos();
-        ImGui.InvisibleButton("##SQueueEstimateChip", size);
+        var clicked = ImGui.InvisibleButton("##SQueueEstimateChip", size);
         var hovered = ImGui.IsItemHovered();
+        var canSendQueueMacro = _macros != null && (estimate.QueuePosition > 0 || estimate.EstimatedSeconds > 0);
+        var queueMacroText = canSendQueueMacro
+            ? WorldTravelQueueModel.RenderQueueShout(_config.PointMacros.QueueShoutTemplate, estimate)
+            : string.Empty;
+        if (clicked && canSendQueueMacro)
+        {
+            if (_macros!.Busy) _trainActionMessage = "坐标宏正在发送，请稍候完成后再发排队宏";
+            else
+            {
+                _macros.SendTemplate(queueMacroText, null, "S");
+                _trainActionMessage = _macros.Busy ? "" : _macros.Status;
+            }
+        }
         if (hovered && estimate.Tooltip.Length > 0)
-            ImGui.SetTooltip(estimate.Tooltip);
+        {
+            var tip = estimate.Tooltip;
+            if (canSendQueueMacro)
+                tip += _macros!.Busy
+                    ? "\n宏正在发送中，请稍后再点发送排队宏"
+                    : $"\n左键发送排队宏：{queueMacroText}";
+            else if (_macros != null)
+                tip += "\n有排队或队尾估算时，左键可发送排队宏（可在「功能 → 喊话模板 → 排队宏」修改）";
+            ImGui.SetTooltip(tip);
+        }
         if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
         {
             var currentTail = ReadQueueTailPosition?.Invoke() ?? 0;

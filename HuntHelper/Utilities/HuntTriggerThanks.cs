@@ -42,6 +42,80 @@ internal static class HuntTriggerThanks
         return TryFormatList(template, names, out command, out error);
     }
 
+    private static readonly char[] TriggerSeparators = [' ', '\t', '\u3000', '@', '＠', '·', '-', '－', '—', ','];
+
+    /// <summary>
+    /// Parses pasted text such as "欢年眷 沃仙", "欢年眷@沃仙曦染", or "梦羽 传承录"
+    /// into a player ID and unique server match.
+    /// </summary>
+    internal static bool TryParseNameAndWorld(string raw, HuntFinderWorldCatalog catalog,
+        out string playerName, out uint worldId, out string worldName)
+    {
+        playerName = "";
+        worldId = 0;
+        worldName = "";
+        if (string.IsNullOrWhiteSpace(raw) || catalog.Worlds.Count == 0) return false;
+        var trimmed = raw.Trim();
+
+        // Try "ID Server" (e.g. "欢年眷 沃仙").
+        var lastSep = trimmed.LastIndexOfAny(TriggerSeparators);
+        if (lastSep > 0 && lastSep < trimmed.Length - 1)
+        {
+            var idPart = trimmed[..lastSep].Trim();
+            var worldPart = trimmed[(lastSep + 1)..].Trim();
+            if (TryMatchWorld(worldPart, catalog, out var match) && idPart.Length > 0 && HuntTrigger.IsValidName(idPart))
+            {
+                playerName = idPart;
+                worldId = match.WorldID;
+                worldName = match.WorldName;
+                return true;
+            }
+        }
+
+        // Try "Server ID" (e.g. "梦羽 传承录").
+        var firstSep = trimmed.IndexOfAny(TriggerSeparators);
+        if (firstSep > 0 && firstSep < trimmed.Length - 1)
+        {
+            var worldPart = trimmed[..firstSep].Trim();
+            var idPart = trimmed[(firstSep + 1)..].Trim();
+            if (TryMatchWorld(worldPart, catalog, out var match) && idPart.Length > 0 && HuntTrigger.IsValidName(idPart))
+            {
+                playerName = idPart;
+                worldId = match.WorldID;
+                worldName = match.WorldName;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryMatchWorld(string worldPart, HuntFinderWorldCatalog catalog, out HuntTrainWorld match)
+    {
+        match = null!;
+        if (worldPart.Length < 2) return false;
+        foreach (var w in catalog.Worlds)
+        {
+            if (string.Equals(w.WorldName, worldPart, StringComparison.OrdinalIgnoreCase))
+            {
+                match = w;
+                return true;
+            }
+        }
+        HuntTrainWorld? prefix = null;
+        foreach (var w in catalog.Worlds)
+        {
+            if (w.WorldName.StartsWith(worldPart, StringComparison.OrdinalIgnoreCase))
+            {
+                if (prefix != null) return false;
+                prefix = w;
+            }
+        }
+        if (prefix == null) return false;
+        match = prefix;
+        return true;
+    }
+
     internal static bool TryValidateRecipient(string playerName, HuntFinderWorldCatalog catalog, uint worldId,
         out string worldName, out string error)
     {

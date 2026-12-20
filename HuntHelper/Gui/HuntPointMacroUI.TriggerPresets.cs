@@ -99,8 +99,19 @@ public sealed partial class HuntPointMacroUI
             var nameW = MathF.Max(96f * scale, availW - worldW - targetW - addW - 18f * scale);
 
             ImGui.SetNextItemWidth(nameW);
-            var enterAdd = ImGui.InputTextWithHint("##PresetNewName", "输入常用触发角色名", ref _presetNewName, 128,
-                ImGuiInputTextFlags.EnterReturnsTrue);
+            if (ImGui.InputTextWithHint("##PresetNewName", "角色名（ID 服 / 服 ID）", ref _presetNewName, 128,
+                ImGuiInputTextFlags.None))
+            {
+                if (HuntTriggerThanks.TryParseNameAndWorld(_presetNewName, _thanksCatalog, out var pn, out var pwid, out var pwn))
+                {
+                    _presetNewName = pn;
+                    _presetNewWorldId = pwid;
+                    _presetNewWorldName = pwn;
+                    _presetStatus = $"已识别：{pn}@{pwn}";
+                }
+            }
+            var enterAdd = ImGui.IsItemDeactivatedAfterEdit() &&
+                (ImGui.IsKeyPressed(ImGuiKey.Enter) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter));
 
             ImGui.SameLine(0, 6f * scale);
             ImGui.SetNextItemWidth(worldW);
@@ -372,6 +383,12 @@ public sealed partial class HuntPointMacroUI
 
     private void TryAddNewTriggerPreset()
     {
+        if (HuntTriggerThanks.TryParseNameAndWorld(_presetNewName, _thanksCatalog, out var pn, out var pwid, out var pwn))
+        {
+            _presetNewName = pn;
+            _presetNewWorldId = pwid;
+            _presetNewWorldName = pwn;
+        }
         if (!HuntTriggerThanks.TryValidateRecipient(_presetNewName, _thanksCatalog, _presetNewWorldId, out var world, out var err) ||
             world != _presetNewWorldName)
         {

@@ -216,7 +216,7 @@ internal sealed partial class NarrowRiftUI
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(cooldown > 0
                 ? $"刚刚已同步，{cooldown} 秒后可再次手动刷新（5 分钟内自动复用熊站/雀巢共享缓存）"
-                : "熊站优先查询，超限或无数据时自动由雀巢补全；三模块共享 5 分钟缓存，对两边服务器均实施温和限流");
+                : "熊站优先，单点不再查雀巢；超限或仍剩多点时自动结合雀巢取交集，三模块共享 5 分钟缓存");
 
         if (stamp.Length > 0)
         {
@@ -251,7 +251,7 @@ internal sealed partial class NarrowRiftUI
             ImGui.PushStyleColor(ImGuiCol.Border, CardBorderColor);
             if (ImGui.BeginChild("##RiftLoadingBox", new Vector2(-1, bodyHeight), true))
             {
-                var msg = loading ? "正在拉取狭缝排点（熊站优先 · 雀巢自动补全 · 5 分钟共享缓存）…" : "点击右上角「刷新」加载狭缝点位";
+                var msg = loading ? "正在拉取狭缝排点（熊站优先 · 多点自动合验雀巢 · 5 分钟共享缓存）…" : "点击右上角「刷新」加载狭缝点位";
                 var a = ImGui.GetContentRegionAvail();
                 ImGui.SetCursorPos(new Vector2(MathF.Max(12f, (a.X - ImGui.CalcTextSize(msg).X) * 0.5f), a.Y * 0.44f));
                 ImGui.TextUnformatted(msg);

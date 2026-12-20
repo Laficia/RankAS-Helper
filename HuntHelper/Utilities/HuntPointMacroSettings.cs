@@ -17,6 +17,7 @@ public sealed class HuntPointMacroSettings
     public const string DefaultCurrentCall = "/sh \uE034【<t>】这是什么库啵？原来是\uE071/\uE083级恶名精英在<pos>，血量<targethpp>\uE034";
     public const string DefaultRiftMacro = "/sh 请有小异亚的玩家携带小异亚前往\uE0DA<记录服务器><flag>触发";
     public const string DefaultSplitMacro = "/sh 目前S正在井喷，为了适当分流，减少跨服等待时间，接下来会多发个S点位，请大家自行选择吃什么";
+    public const string DefaultQueueShoutMacro = "/sh 队尾<人数> 预计<时间>，大家请耐心等待";
 
     internal const string DefaultStartMacroId = "0c72da3db35e4834b1b70ef4edd3db64";
     internal const string DefaultSlowMacroId = "812b0bed6e914b7993039f6cca6465cf";
@@ -81,6 +82,7 @@ public sealed class HuntPointMacroSettings
     public string JointThanksTemplate { get; set; } = DefaultJointThanksTemplate;
     public string CurrentCallTemplate { get; set; } = DefaultCurrentCall;
     public string SplitShoutTemplate { get; set; } = DefaultSplitMacro;
+    public string QueueShoutTemplate { get; set; } = DefaultQueueShoutMacro;
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace, NullValueHandling = NullValueHandling.Ignore)]
     public Dictionary<string, string> ReportTemplates { get; set; } = new();
     [JsonIgnore] internal int ShoutRevision { get; set; }
