@@ -87,6 +87,16 @@ internal sealed class WorldTravelQueueModel
     private uint _pendingArrivalWorldId;
     private WorldTravelQueueSample? _pendingArrivalSample;
 
+    // Manual tail position estimator (used only when the user explicitly inputs a tail position).
+    private int _manualTailPosition;
+    private int _manualTailTotalSeconds;
+    private double _manualTailRate;
+    private long _manualTailSetAtMs;
+    private uint _manualTailWorldId;
+    private string _manualTailWorldName = string.Empty;
+
+    internal int ManualTailPosition => _manualTailPosition;
+
     internal WorldTravelQueueModel(List<WorldTravelQueueSample> samples)
     {
         _samples = samples;
@@ -95,6 +105,53 @@ internal sealed class WorldTravelQueueModel
     internal int SampleCount => _samples.Count;
 
     internal void ClearSamples() => _samples.Clear();
+
+    internal void SetManualTailPosition(int position, uint targetWorldId, string targetWorldName, long nowMs)
+    {
+        if (position <= 0)
+        {
+            ClearManualTail();
+            return;
+        }
+        var destGroup = ResolveChinaGroup(targetWorldName);
+        var rate = ResolveManualTailRate(targetWorldId, destGroup);
+        var total = Math.Clamp((int)Math.Round(position / rate + 5.0), 5, 3600);
+        _manualTailPosition = position;
+        _manualTailRate = rate;
+        _manualTailTotalSeconds = total;
+        _manualTailSetAtMs = nowMs;
+        _manualTailWorldId = targetWorldId;
+        _manualTailWorldName = targetWorldName;
+    }
+
+    internal void ClearManualTail()
+    {
+        _manualTailPosition = 0;
+        _manualTailTotalSeconds = 0;
+        _manualTailRate = 0;
+        _manualTailSetAtMs = 0;
+        _manualTailWorldId = 0;
+        _manualTailWorldName = string.Empty;
+    }
+
+    private double ResolveManualTailRate(uint targetWorldId, string destGroup)
+    {
+        if (_dropEvents > 0 && _ewmaDropRate > 0.05)
+            return _ewmaDropRate;
+        double rateSum = 0;
+        double weightSum = 0;
+        foreach (var s in _samples)
+        {
+            if (s.InitialQueuePosition < 5 || s.ActualSeconds < 5) continue;
+            var r = Math.Clamp(s.InitialQueuePosition / (double)s.ActualSeconds, 0.15, 12.0);
+            var w = targetWorldId != 0 && s.DestinationWorldId == targetWorldId ? 2.0
+                : destGroup.Length > 0 && s.DestinationGroup == destGroup ? 1.3 : 0.7;
+            rateSum += r * w;
+            weightSum += w;
+        }
+        if (weightSum > 0.05) return Math.Clamp(rateSum / weightSum, 0.15, 12.0);
+        return ResolvePriorThroughput(destGroup);
+    }
 
     internal void RecordCrowd(int nearbyCount, long nowMs)
     {
@@ -169,6 +226,7 @@ internal sealed class WorldTravelQueueModel
 
         if (live.IsInQueue)
         {
+            if (_manualTailPosition > 0) ClearManualTail();
             var destChanged = _trackingQueue && live.DestinationWorldId != 0 && _queueDestWorldId != 0 &&
                 live.DestinationWorldId != _queueDestWorldId;
             if (!_trackingQueue || destChanged)
@@ -232,6 +290,11 @@ internal sealed class WorldTravelQueueModel
         if (_trackingQueue)
         {
             _trackingQueue = false;
+            _ewmaDropRate = 0;
+            _dropEvents = 0;
+            _queueInitialPos = 0;
+            _queueLastPos = 0;
+            ClearManualTail();
             _queueEndedAtMs = nowMs;
             var elapsed = (int)Math.Round((nowMs - _queueStartMs) / 1000.0);
             var bj = ToBeijingTime(utcNow);
@@ -284,56 +347,55 @@ internal sealed class WorldTravelQueueModel
         if (live.IsInQueue)
             return EstimateLiveQueue(live, currentWorldName, nowMs);
 
-        var (current, peak, effCrowd) = GetCrowdMetrics(Math.Max(0, currentNearby), nowMs);
+        if (_manualTailPosition > 0)
+        {
+            var elapsed = Math.Max(0, (int)((nowMs - _manualTailSetAtMs) / 1000L));
+            var remaining = Math.Max(0, _manualTailTotalSeconds - elapsed);
+            if (remaining <= 0)
+            {
+                ClearManualTail();
+            }
+            else
+            {
+                var displayRem = remaining >= 20 ? RoundDisplaySeconds(remaining) : remaining;
+                var shortDur = FormatShortDuration(displayRem);
+                var progress = Math.Clamp((float)elapsed / Math.Max(1f, _manualTailTotalSeconds), 0f, 1f);
+                var destName = !string.IsNullOrWhiteSpace(_manualTailWorldName)
+                    ? _manualTailWorldName
+                    : targetWorldName;
+                var destGroup = ResolveChinaGroup(destName);
+                var destLabel = string.IsNullOrWhiteSpace(destName)
+                    ? "跨服队列"
+                    : destName + (destGroup.Length > 0 ? $"（{destGroup}）" : string.Empty);
+                var low = Math.Max(3, RoundDisplaySeconds((int)Math.Round(remaining * 0.8)));
+                var high = Math.Max(low + 5, RoundDisplaySeconds((int)Math.Round(remaining * 1.25)));
+                var tip =
+                    $"队尾人数估算 → {destLabel}\n" +
+                    $"队尾人数：{_manualTailPosition} 人（约 {_manualTailRate:F1} 人/秒）\n" +
+                    $"预计耗时：约 {FormatLongDuration(displayRem)}（已过 {FormatLongDuration(elapsed)}）\n" +
+                    $"右键可重输人数或归零";
+                return new WorldTravelQueueEstimate(
+                    true, WorldTravelQueueLevel.Moderate,
+                    $"队尾 {_manualTailPosition} · ~{shortDur}", $"尾{_manualTailPosition} ~{shortDur}", tip,
+                    displayRem, low, high, progress, _samples.Count);
+            }
+        }
+
         var hasTarget = targetWorldId != 0 && !string.IsNullOrWhiteSpace(targetWorldName);
         if (hasTarget && targetWorldId == currentWorldId)
         {
-            var tooltip = $"跨服排队智能估算\n" +
-                $"下一站：{targetWorldName}（同服免排队）";
+            var tooltip = $"当前未在跨服排队\n下一站：{targetWorldName}（同服免排队）\n右键可输入队尾人数估算";
             return new WorldTravelQueueEstimate(
                 true, WorldTravelQueueLevel.SameWorld,
                 "同服 免排队", "免排队", tooltip,
                 0, 0, 0, 0f, _samples.Count);
         }
 
-        var bj = ToBeijingTime(utcNow);
-        var srcGroup = ResolveChinaGroup(currentWorldName);
-        var dstName = hasTarget ? targetWorldName : currentWorldName;
-        var dstGroup = ResolveChinaGroup(dstName);
-
-        var prior = ComputePriorSeconds(effCrowd, srcGroup, dstGroup, dstName, bj,
-            out var timeLabel, out var dcLabel, out var crowdBase);
-        var calibrated = ApplyCalibration(prior, effCrowd, targetWorldId, dstGroup, bj, utcNow,
-            out var blendWeight, out var matchedCount);
-
-        var est = Math.Clamp((int)Math.Round(calibrated), 10, 480);
-        var spread = blendWeight >= 0.45 ? 0.22 : blendWeight >= 0.2 ? 0.28 : 0.34;
-        var low = Math.Max(8, RoundDisplaySeconds((int)Math.Round(est * (1.0 - spread))));
-        var high = Math.Max(low + 5, RoundDisplaySeconds((int)Math.Round(est * (1.0 + spread))));
-        var displayEst = RoundDisplaySeconds(est);
-
-        var level = displayEst < 25
-            ? WorldTravelQueueLevel.Smooth
-            : displayEst < 60
-                ? WorldTravelQueueLevel.Moderate
-                : WorldTravelQueueLevel.Busy;
-
-        var shortDur = FormatShortDuration(displayEst);
-        var chipText = $"跨服 ~{shortDur}";
-        var compactText = $"~{shortDur}";
-
-        var targetDesc = hasTarget
-            ? $"目标：{targetWorldName}" + (dstGroup.Length > 0 ? $"（{dstGroup}）" : string.Empty)
-            : $"当前大区：{(dcLabel.Length > 0 ? dcLabel : "国服")}常规跨服";
-
-        var tooltipText =
-            $"跨服排队智能估算\n" +
-            $"{targetDesc}\n" +
-            $"预计耗时：约 {FormatLongDuration(displayEst)}（区间 {FormatShortDuration(low)}～{FormatShortDuration(high)}）";
-
+        var idleTip = "当前未在跨服排队（已归零）\n右键可输入队尾人数估算等待时间";
         return new WorldTravelQueueEstimate(
-            true, level, chipText, compactText, tooltipText,
-            displayEst, low, high, 0f, _samples.Count);
+            true, WorldTravelQueueLevel.Smooth,
+            "跨服 0s", "0s", idleTip,
+            0, 0, 0, 0f, _samples.Count);
     }
 
     private WorldTravelQueueEstimate EstimateLiveQueue(WorldTravelLiveState live, string currentWorldName, long nowMs)
@@ -455,62 +517,6 @@ internal sealed class WorldTravelQueueModel
         var ambientWait = Math.Max(0.0, (timeFactor * dcFactor - 0.85) * 14.0);
         var total = baseTransferSeconds + (crowdQueueSeconds + ambientWait) * timeFactor * dcFactor * crossDcFactor;
         return Math.Clamp((int)Math.Round(total), 10, 420);
-    }
-
-    private double ApplyCalibration(
-        int priorSeconds,
-        int effectiveCrowd,
-        uint targetWorldId,
-        string destGroup,
-        DateTime beijingNow,
-        DateTime utcNow,
-        out double blendWeight,
-        out int matchedCount)
-    {
-        blendWeight = 0;
-        matchedCount = 0;
-        if (_samples.Count == 0) return priorSeconds;
-
-        double weightedLogRatioSum = 0;
-        double weightSum = 0;
-
-        foreach (var s in _samples)
-        {
-            if (s.ActualSeconds < MinValidSampleSeconds || s.ActualSeconds > MaxValidSampleSeconds) continue;
-            var sampleTime = new DateTime(2026, 1, s.IsWeekend ? 3 : 5, Math.Clamp(s.BeijingHour, 0, 23), 0, 0);
-            var samplePrior = ComputePriorSeconds(s.CrowdScore, string.Empty, s.DestinationGroup, s.DestinationWorldName,
-                sampleTime, out _, out _, out _);
-            if (samplePrior <= 0) continue;
-
-            // Kernel similarity across crowd, hour-of-day (circular), DC/world match, and recency.
-            var crowdDiff = (effectiveCrowd - s.CrowdScore) / 28.0;
-            var crowdSim = Math.Exp(-0.5 * crowdDiff * crowdDiff);
-
-            var rawHourDiff = Math.Abs(beijingNow.Hour - s.BeijingHour);
-            var hourDiff = Math.Min(rawHourDiff, 24 - rawHourDiff) / 3.5;
-            var hourSim = Math.Exp(-0.5 * hourDiff * hourDiff);
-
-            var worldBoost = targetWorldId != 0 && s.DestinationWorldId == targetWorldId ? 1.6
-                : destGroup.Length > 0 && s.DestinationGroup == destGroup ? 1.25 : 0.85;
-
-            var ageDays = Math.Max(0.0, (utcNow - s.TimestampUtc).TotalDays);
-            var recency = Math.Exp(-ageDays / 21.0);
-
-            var w = crowdSim * hourSim * worldBoost * recency;
-            if (w < 0.05) continue;
-
-            var ratio = Math.Clamp(s.ActualSeconds / (double)samplePrior, 0.35, 3.2);
-            weightedLogRatioSum += w * Math.Log(ratio);
-            weightSum += w;
-            matchedCount++;
-        }
-
-        if (weightSum < 0.05) return priorSeconds;
-
-        // Bayesian shrinkage: smoothly ramps from prior to locally calibrated multiplier (cap 0.78).
-        blendWeight = Math.Min(0.78, weightSum / (weightSum + 3.0));
-        var calibratedMultiplier = Math.Exp(weightedLogRatioSum / weightSum);
-        return priorSeconds * (1.0 - blendWeight + blendWeight * calibratedMultiplier);
     }
 
     private void AddSample(WorldTravelQueueSample sample)

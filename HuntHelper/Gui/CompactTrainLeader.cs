@@ -138,6 +138,8 @@ internal static class CompactTrainLeader
                 ImGui.PopID();
             }
             if (!enabled) ImGui.EndDisabled();
+            if (id == NativeTrainAction.LeaderAdvance && view.CanUndo && ImGui.IsItemClicked(ImGuiMouseButton.Right))
+                action = NativeTrainAction.LeaderUndo;
             observe?.Invoke(id, ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ShowTooltip(Preview(view, id, hint));
         }
@@ -190,7 +192,8 @@ internal static class CompactTrainLeader
             Button(NativeTrainAction.LeaderNext, next, view.CanNext ? "发送下一站的 S 预设宏，保留当前站" : "暂时无法发送下一站",
                 Fit(nextWidth), enabled: view.CanNext, textScale: factor);
             ImGui.SameLine(0, spacing);
-            Button(NativeTrainAction.LeaderAdvance, advance, "标记当前站死亡并切换到下一站",
+            Button(NativeTrainAction.LeaderAdvance, advance,
+                view.CanUndo ? "左键：标记当前站死亡并切换到下一站\n右键：撤回上次推进" : "标记当前站死亡并切换到下一站（推进后可右键撤回）",
                 Fit(advanceWidth), accent: true, textScale: factor);
             ImGui.PopStyleVar();
         }

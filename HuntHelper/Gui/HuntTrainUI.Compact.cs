@@ -28,6 +28,8 @@ public partial class HuntTrainUI
     private string _cachedQueueLeaderKey = string.Empty;
     private int _cachedQueueOrderHash;
     private (uint WorldId, string WorldName) _cachedQueueTarget;
+    private int _queueTailDraft = 100;
+    private bool _focusQueueTailInput;
     private bool _applyCompactWindowBounds;
     private bool _compactWasLeading;
     private (Vector2 Size, Vector2 Position)? _temporaryLeaderBounds;
@@ -777,6 +779,7 @@ public partial class HuntTrainUI
         var icon = estimate.Level switch
         {
             WorldTravelQueueLevel.Queuing => FontAwesomeIcon.HourglassHalf,
+            WorldTravelQueueLevel.Moderate => FontAwesomeIcon.Users,
             WorldTravelQueueLevel.Ready => FontAwesomeIcon.CheckCircle,
             WorldTravelQueueLevel.SameWorld => FontAwesomeIcon.Check,
             _ => FontAwesomeIcon.Clock,
@@ -822,8 +825,39 @@ public partial class HuntTrainUI
         var hovered = ImGui.IsItemHovered();
         if (hovered && estimate.Tooltip.Length > 0)
             ImGui.SetTooltip(estimate.Tooltip);
+        if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
+        {
+            var currentTail = ReadQueueTailPosition?.Invoke() ?? 0;
+            if (currentTail > 0) _queueTailDraft = currentTail;
+            else if (_queueTailDraft <= 0) _queueTailDraft = 100;
+            _focusQueueTailInput = true;
+        }
         if (ImGui.BeginPopupContextItem("##SQueueEstimateMenu"))
         {
+            ImGui.TextUnformatted("输入队尾人数估算等待时间");
+            ImGui.SetNextItemWidth(120f * scale);
+            if (_focusQueueTailInput)
+            {
+                ImGui.SetKeyboardFocusHere();
+                _focusQueueTailInput = false;
+            }
+            var enterPressed = ImGui.InputInt("##QueueTailInput", ref _queueTailDraft, 10, 50, flags: ImGuiInputTextFlags.EnterReturnsTrue);
+            _queueTailDraft = Math.Clamp(_queueTailDraft, 0, 5000);
+            ImGui.SameLine(0, 6f * scale);
+            if (ImGui.Button("计算") || enterPressed)
+            {
+                var (targetId, targetName) = ResolveNextQueueTarget();
+                if (_queueTailDraft > 0) SetQueueTailPosition?.Invoke(_queueTailDraft, targetId, targetName);
+                else ClearQueueTail?.Invoke();
+                ImGui.CloseCurrentPopup();
+            }
+            var hasTail = (ReadQueueTailPosition?.Invoke() ?? 0) > 0;
+            if (ImGui.MenuItem(hasTail ? "归零 / 清除队尾估算" : "归零（当前无估算）", enabled: hasTail))
+            {
+                ClearQueueTail?.Invoke();
+                ImGui.CloseCurrentPopup();
+            }
+            ImGui.Separator();
             var canReset = estimate.SampleCount > 0 && ResetQueueSamples != null;
             if (ImGui.MenuItem(canReset ? $"重置跨服学习样本（已累计 {estimate.SampleCount} 次）" : "暂无本地跨服学习样本", enabled: canReset))
                 ResetQueueSamples?.Invoke();
@@ -857,7 +891,7 @@ public partial class HuntTrainUI
         var draw = ImGui.GetWindowDrawList();
         var radius = height / 2;
         draw.AddRectFilled(min, min + size, bgCol, radius);
-        if (estimate.Level == WorldTravelQueueLevel.Queuing && estimate.QueueProgress > 0.01f)
+        if (estimate.Level is WorldTravelQueueLevel.Queuing or WorldTravelQueueLevel.Moderate && estimate.QueueProgress > 0.01f)
         {
             var barH = MathF.Max(2f, 2f * scale);
             var barInset = radius * 0.65f;

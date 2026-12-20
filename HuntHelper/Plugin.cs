@@ -266,6 +266,9 @@ namespace HuntHelper
             };
             SRankUI.IsSKillVerifyBusy = () => SKillVerifier.Busy;
             SRankUI.ReadQueueEstimate = (targetId, targetName) => _queueEstimator.Read(true, targetId, targetName, Environment.TickCount64);
+            SRankUI.SetQueueTailPosition = (pos, targetId, targetName) => _queueEstimator.SetManualTail(pos, targetId, targetName, Environment.TickCount64);
+            SRankUI.ClearQueueTail = _queueEstimator.ClearManualTail;
+            SRankUI.ReadQueueTailPosition = () => _queueEstimator.ManualTailPosition;
             SRankUI.ResetQueueSamples = _queueEstimator.ResetSamples;
             EorzeaClock.PublicEtAnnounced += minute =>
             {

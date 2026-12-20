@@ -28,6 +28,8 @@ internal sealed class WorldTravelQueueEstimator
     private uint _cachedTargetWorldId;
     private uint _cachedCurrentWorldId;
     private int _cachedNearbyCount = -1;
+    private int _cachedManualTailPos;
+    private long _cachedEstimateSecond = -1;
     private bool _pollErrorLogged;
 
     private static readonly AgentWorldTravelAccessor AgentAccessor = new();
@@ -73,15 +75,22 @@ internal sealed class WorldTravelQueueEstimator
         if (needPoll)
             PollLive(nowMs, _cachedLive.IsInQueue ? 500 : 1_000);
 
+        var currentSecond = nowMs / 1000L;
+        var manualTail = _model.ManualTailPosition;
+        var needTick = manualTail > 0 || _cachedLive.IsInQueue;
         if (!needPoll && _cachedEstimate.Available &&
             targetWorldId == _cachedTargetWorldId &&
             currentWorldId == _cachedCurrentWorldId &&
-            nearby == _cachedNearbyCount)
+            nearby == _cachedNearbyCount &&
+            manualTail == _cachedManualTailPos &&
+            (!needTick || currentSecond == _cachedEstimateSecond))
             return _cachedEstimate;
 
         _cachedTargetWorldId = targetWorldId;
         _cachedCurrentWorldId = currentWorldId;
         _cachedNearbyCount = nearby;
+        _cachedManualTailPos = manualTail;
+        _cachedEstimateSecond = currentSecond;
         _cachedEstimate = _model.Estimate(
             _cachedLive,
             currentWorldId,
@@ -92,6 +101,24 @@ internal sealed class WorldTravelQueueEstimator
             nowMs,
             DateTime.UtcNow);
         return _cachedEstimate;
+    }
+
+    internal int ManualTailPosition => _model.ManualTailPosition;
+
+    internal void SetManualTail(int position, uint targetWorldId, string targetWorldName, long nowMs)
+    {
+        _model.SetManualTailPosition(position, targetWorldId, targetWorldName, nowMs);
+        _cachedEstimate = WorldTravelQueueEstimate.Empty;
+        _cachedEstimateSecond = -1;
+        _cachedManualTailPos = _model.ManualTailPosition;
+    }
+
+    internal void ClearManualTail()
+    {
+        _model.ClearManualTail();
+        _cachedEstimate = WorldTravelQueueEstimate.Empty;
+        _cachedEstimateSecond = -1;
+        _cachedManualTailPos = 0;
     }
 
     internal void ResetSamples()

@@ -54,6 +54,9 @@ public partial class HuntTrainUI : IDisposable
     internal Action? RequestLiveSync { private get; set; }
     internal Func<string>? CompactRelayStatus { private get; set; }
     internal Func<uint, string, WorldTravelQueueEstimate>? ReadQueueEstimate { private get; set; }
+    internal Action<int, uint, string>? SetQueueTailPosition { private get; set; }
+    internal Action? ClearQueueTail { private get; set; }
+    internal Func<int>? ReadQueueTailPosition { private get; set; }
     internal Action? ResetQueueSamples { private get; set; }
     internal Func<IReadOnlyCollection<HuntTrainMob>, bool>? ConsumeVerifiedDeadOverlap { private get; set; }
     internal Func<int, string>? StartSKillVerify { private get; set; }

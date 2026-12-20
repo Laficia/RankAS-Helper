@@ -5,57 +5,40 @@ internal static class WorldTravelQueueChecks
     public static readonly (string Name, Action Run)[] Tests =
     [
         ("Same-world next S station reports zero-wait immediate transfer", SameWorldImmediate),
-        ("Pre-queue AI scales with crowd, 3-minute post-kill peak, Beijing prime time and CN DC heat", MonotonicCrowdPeakAndTime),
-        ("Live queue EWMA tracks batch releases and self-calibrates after real world arrivals", LiveQueueBatchEwmaAndLearning),
+        ("Idle cross-world state stays at zero instead of guessing without an active queue", IdleZeroWithoutGuess),
+        ("Live queue EWMA tracks batch releases, resets to zero on cancel, and learns on arrival", LiveQueueBatchCancelAndLearning),
+        ("Manual tail position estimates remaining time, counts down, and clears cleanly to zero", ManualTailEstimateAndReset),
     ];
 
     private static void SameWorldImmediate()
     {
         var model = new WorldTravelQueueModel([]);
-        var utc = new DateTime(2026, 12, 19, 13, 0, 0, DateTimeKind.Utc); // 21:00 Beijing
+        var utc = new DateTime(2026, 12, 19, 13, 0, 0, DateTimeKind.Utc);
         var est = model.Estimate(default, 1177, "海猫茶屋", 1177, "海猫茶屋", 85, 10_000, utc);
         if (!est.Available || est.Level != WorldTravelQueueLevel.SameWorld || est.EstimatedSeconds != 0 ||
             !est.ChipText.Contains("免排队"))
             throw new Exception($"Unexpected same-world estimate: {est}");
     }
 
-    private static void MonotonicCrowdPeakAndTime()
+    private static void IdleZeroWithoutGuess()
     {
         var model = new WorldTravelQueueModel([]);
-        var dawnUtc = new DateTime(2026, 12, 18, 20, 0, 0, DateTimeKind.Utc);  // 04:00 Beijing Saturday
-        var primeUtc = new DateTime(2026, 12, 19, 13, 0, 0, DateTimeKind.Utc); // 21:00 Beijing Saturday
-
-        var quiet = model.Estimate(default, 1177, "海猫茶屋", 1180, "太阳海岸", 2, 1_000, dawnUtc);
-        var primeChocobo = model.Estimate(default, 1177, "海猫茶屋", 1042, "拉诺西亚", 2, 1_000, primeUtc);
-        if (primeChocobo.EstimatedSeconds <= quiet.EstimatedSeconds)
-            throw new Exception($"Expected prime-time Chocobo ({primeChocobo.EstimatedSeconds}s) > dawn Doudouchai ({quiet.EstimatedSeconds}s)");
-
-        // Simulate 95 players gathered at an S-rank kill, then dropping to 3 players 20 seconds later at the aetheryte.
+        var utc = new DateTime(2026, 12, 19, 13, 0, 0, DateTimeKind.Utc);
         model.RecordCrowd(95, 10_000);
-        model.RecordCrowd(3, 30_000);
-        var afterKill = model.Estimate(default, 1177, "海猫茶屋", 1042, "拉诺西亚", 3, 30_000, primeUtc);
-        var (_, peak, _) = model.GetCrowdMetrics(3, 30_000);
-        if (afterKill.EstimatedSeconds < 90 || afterKill.Level != WorldTravelQueueLevel.Busy || peak != 95)
-            throw new Exception($"Post-kill crowd peak was not preserved: {afterKill.EstimatedSeconds}s / {afterKill.Level} / peak={peak}");
-        if (afterKill.Tooltip.Contains("车头建议") || afterKill.Tooltip.Contains("依据：") || afterKill.Tooltip.Contains("自学习校准"))
-            throw new Exception($"Trimmed tooltip lines must not appear: {afterKill.Tooltip}");
-
-        // After > 3 minutes the stale peak expires and returns to quiet baseline.
-        var expired = model.Estimate(default, 1177, "海猫茶屋", 1042, "拉诺西亚", 3, 220_000, primeUtc);
-        if (expired.EstimatedSeconds >= afterKill.EstimatedSeconds)
-            throw new Exception($"Peak did not decay after 3 minutes: {expired.EstimatedSeconds}s vs {afterKill.EstimatedSeconds}s");
+        var idle = model.Estimate(default, 1177, "海猫茶屋", 1042, "拉诺西亚", 95, 12_000, utc);
+        if (!idle.Available || idle.EstimatedSeconds != 0 || idle.ChipText != "跨服 0s" || idle.Level != WorldTravelQueueLevel.Smooth)
+            throw new Exception($"Expected idle zero estimate without guessing, got: {idle}");
+        if (idle.Tooltip.Contains("车头建议") || idle.Tooltip.Contains("依据：") || idle.Tooltip.Contains("自学习校准"))
+            throw new Exception($"Trimmed tooltip lines must not appear: {idle.Tooltip}");
     }
 
-    private static void LiveQueueBatchEwmaAndLearning()
+    private static void LiveQueueBatchCancelAndLearning()
     {
         var samples = new List<WorldTravelQueueSample>();
         var model = new WorldTravelQueueModel(samples);
         var utc = new DateTime(2026, 12, 19, 13, 0, 0, DateTimeKind.Utc);
 
-        model.RecordCrowd(45, 0);
-        var beforeLearning = model.Estimate(default, 1177, "海猫茶屋", 1106, "静语庄园", 45, 5_000, utc);
-
-        // Enter queue at position #60, then release in 20-player batches every 12 seconds (~1.67 players/sec).
+        // Enter queue at position #60, then release in 20-player batches every 12 seconds.
         var q0 = new WorldTravelLiveState(true, false, 1106, "静语庄园", 60, 0, 0);
         model.UpdateLiveState(q0, 1177, "海猫茶屋", 45, 10_000, utc, out _);
         var q1 = new WorldTravelLiveState(true, false, 1106, "静语庄园", 40, 12, 0);
@@ -64,41 +47,52 @@ internal static class WorldTravelQueueChecks
         if (mid.Level != WorldTravelQueueLevel.Queuing || !mid.ChipText.Contains("#40") || mid.QueueProgress <= 0.25f)
             throw new Exception($"Live queue estimate mismatch: {mid}");
 
+        // Cancel queue while staying on origin world -> immediately returns to 0s.
+        model.UpdateLiveState(default, 1177, "海猫茶屋", 45, 25_000, utc, out var cancelledSample);
+        var afterCancel = model.Estimate(default, 1177, "海猫茶屋", 1106, "静语庄园", 45, 25_000, utc);
+        if (cancelledSample != null || afterCancel.EstimatedSeconds != 0 || afterCancel.ChipText != "跨服 0s")
+            throw new Exception($"Cancelling queue must reset estimate to zero: {afterCancel}");
+
+        // Restart queue and complete arrival on destination world 1106 -> learns sample.
+        model.UpdateLiveState(q0, 1177, "海猫茶屋", 45, 30_000, utc, out _);
         var ready = new WorldTravelLiveState(true, true, 1106, "静语庄园", 0, 36, 0);
-        model.UpdateLiveState(ready, 1177, "海猫茶屋", 45, 46_000, utc, out _);
-        var readyEst = model.Estimate(ready, 1177, "海猫茶屋", 1106, "静语庄园", 45, 46_000, utc);
+        model.UpdateLiveState(ready, 1177, "海猫茶屋", 45, 66_000, utc, out _);
+        var readyEst = model.Estimate(ready, 1177, "海猫茶屋", 1106, "静语庄园", 45, 66_000, utc);
         if (readyEst.Level != WorldTravelQueueLevel.Ready || readyEst.QueueProgress < 0.99f)
             throw new Exception($"Ready queue state mismatch: {readyEst}");
 
-        // Queue ends and player lands on destination world 1106 after 42 seconds.
-        model.UpdateLiveState(default, 1177, "海猫茶屋", 10, 48_000, utc, out var pending);
+        model.UpdateLiveState(default, 1177, "海猫茶屋", 10, 68_000, utc, out var pending);
         if (pending != null || samples.Count != 0) throw new Exception("Should wait for arrival confirmation before learning");
-        var saved = model.UpdateLiveState(default, 1106, "静语庄园", 10, 52_000, utc, out var learned);
+        var saved = model.UpdateLiveState(default, 1106, "静语庄园", 10, 72_000, utc, out var learned);
         if (!saved || learned == null || samples.Count != 1 || learned.ActualSeconds != 42 || learned.DestinationWorldId != 1106)
             throw new Exception($"Arrival sample not learned properly: saved={saved} count={samples.Count} sec={learned?.ActualSeconds}");
 
-        // Add several consistent slower real samples (180s at crowd=45) and confirm prediction calibrates upward.
-        for (var i = 0; i < 6; i++)
-        {
-            samples.Add(new WorldTravelQueueSample
-            {
-                TimestampUtc = utc.AddMinutes(-i * 10),
-                SourceWorldId = 1177,
-                DestinationWorldId = 1106,
-                DestinationWorldName = "静语庄园",
-                DestinationGroup = "猫小胖",
-                BeijingHour = 21,
-                IsWeekend = true,
-                CrowdScore = 45,
-                InitialQueuePosition = 90,
-                ActualSeconds = 180,
-            });
-        }
-        var afterLearning = model.Estimate(default, 1177, "海猫茶屋", 1106, "静语庄园", 45, 60_000, utc);
-        if (afterLearning.EstimatedSeconds <= beforeLearning.EstimatedSeconds + 20 || afterLearning.SampleCount != 7)
-            throw new Exception($"Self-learning calibration did not shift estimate: before={beforeLearning.EstimatedSeconds}s after={afterLearning.EstimatedSeconds}s");
-
         model.ClearSamples();
         if (model.SampleCount != 0) throw new Exception("ClearSamples failed");
+    }
+
+    private static void ManualTailEstimateAndReset()
+    {
+        var model = new WorldTravelQueueModel([]);
+        var utc = new DateTime(2026, 12, 19, 13, 0, 0, DateTimeKind.Utc);
+        model.SetManualTailPosition(120, 1173, "宇宙和音", 10_000);
+        var start = model.Estimate(default, 1177, "海猫茶屋", 1173, "宇宙和音", 0, 10_000, utc);
+        if (start.Level != WorldTravelQueueLevel.Moderate || start.EstimatedSeconds < 60 || !start.ChipText.Contains("队尾 120"))
+            throw new Exception($"Manual tail start estimate unexpected: {start}");
+
+        var later = model.Estimate(default, 1177, "海猫茶屋", 1173, "宇宙和音", 0, 40_000, utc);
+        if (later.EstimatedSeconds >= start.EstimatedSeconds || later.QueueProgress <= 0f)
+            throw new Exception($"Manual tail should count down over time: start={start.EstimatedSeconds} later={later.EstimatedSeconds}");
+
+        // Clear manually -> resets immediately to zero.
+        model.ClearManualTail();
+        var cleared = model.Estimate(default, 1177, "海猫茶屋", 1173, "宇宙和音", 0, 41_000, utc);
+        if (cleared.EstimatedSeconds != 0 || cleared.ChipText != "跨服 0s")
+            throw new Exception($"Manual tail clear must return to zero: {cleared}");
+
+        // Entering a real queue clears any lingering manual tail position.
+        model.SetManualTailPosition(80, 1173, "宇宙和音", 50_000);
+        model.UpdateLiveState(new WorldTravelLiveState(true, false, 1173, "宇宙和音", 30, 0, 0), 1177, "海猫茶屋", 20, 52_000, utc, out _);
+        if (model.ManualTailPosition != 0) throw new Exception("Live queue should supersede manual tail estimate");
     }
 }

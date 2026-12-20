@@ -71,7 +71,16 @@ internal sealed partial class NativeTrainWindow
                     {
                         if (data != null && data->MouseData.ButtonId == 0)
                             press.Begin(action, currentKey);
-                        else press.Cancel();
+                        else
+                        {
+                            press.Cancel();
+                            if (data != null && data->MouseData.ButtonId == 1 &&
+                                action == NativeTrainAction.LeaderAdvance &&
+                                owner.snapshot?.Leader is { CanUndo: true } leader)
+                            {
+                                owner.Send(NativeTrainAction.LeaderUndo, leader.CurrentKey);
+                            }
+                        }
                     });
                     button.AddLinkedEvent(header.ScrollBarNode, 5, AtkEventType.MouseWheel);
                 }
@@ -139,6 +148,9 @@ internal sealed partial class NativeTrainWindow
                 sendNext.TextTooltip = view.NextPreview.Length > 0 ? view.NextPreview : "暂无下一站";
             if (shown?.ThanksPreview != view.ThanksPreview)
                 thanks.TextTooltip = view.ThanksPreview.Length > 0 ? view.ThanksPreview : "暂无可发送的感谢信息";
+            advance.TextTooltip = view.CanUndo
+                ? "左键：标记当前怪物死亡并切换下一站\n右键：撤回上次推进"
+                : "标记当前怪物死亡并切换下一站（推进后可右键撤回）";
             shown = view;
         }
 
