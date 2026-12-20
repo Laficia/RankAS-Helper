@@ -226,7 +226,7 @@ internal sealed class WorldTravelQueueModel
 
         if (live.IsInQueue)
         {
-            if (_manualTailPosition > 0) ClearManualTail();
+            if (live.QueuePosition > 0 && _manualTailPosition > 0) ClearManualTail();
             var destChanged = _trackingQueue && live.DestinationWorldId != 0 && _queueDestWorldId != 0 &&
                 live.DestinationWorldId != _queueDestWorldId;
             if (!_trackingQueue || destChanged)
@@ -407,37 +407,72 @@ internal sealed class WorldTravelQueueModel
             ? (int)live.QueueElapsedSeconds
             : Math.Max(0, (int)Math.Round((nowMs - _queueStartMs) / 1000.0));
 
-        if (live.IsReady)
-        {
-            var tip = $"跨服排队实时追踪\n" +
-                $"状态：已排到 → {destName}（准备切服）\n" +
-                $"已等待：{FormatLongDuration(elapsedSec)}";
-            return new WorldTravelQueueEstimate(
-                true, WorldTravelQueueLevel.Ready,
-                "跨服 就绪", "就绪", tip,
-                0, 0, 0, 1f, _samples.Count);
-        }
-
+        // Do not short-circuit on IsReady: in FFXIV, ReadyingVisitOtherWorld/IsReady can stay true
+        // while the player is still waiting in the cross-world queue.
         var pos = live.QueuePosition;
         var initialPos = Math.Max(_queueInitialPos, pos);
         var progress = initialPos > 0 && pos <= initialPos
             ? Math.Clamp((float)(initialPos - pos) / Math.Max(1f, initialPos), 0.04f, 0.96f)
-            : Math.Clamp(elapsedSec / Math.Max(15f, _preQueuePriorSeconds), 0.05f, 0.90f);
+            : 0f;
 
-        // Estimate remaining seconds via batch EWMA + overall rate + game server estimate + prior.
         var priorRate = ResolvePriorThroughput(ResolveChinaGroup(destName));
-        double remainingSec;
-        string rateText;
-
         if (pos == 0)
         {
-            var baseLeft = live.QueueEstimatedWaitSeconds is > 0 and <= 1800
-                ? (int)live.QueueEstimatedWaitSeconds
-                : Math.Max(6, _preQueuePriorSeconds - elapsedSec);
-            remainingSec = Math.Max(4, baseLeft);
-            rateText = "等待服务端分配位次";
+            if (live.QueueEstimatedWaitSeconds is > 0 and <= 1800)
+            {
+                var serverRem = Math.Clamp((int)live.QueueEstimatedWaitSeconds, 3, 1800);
+                var serverDisplay = serverRem >= 20 ? RoundDisplaySeconds(serverRem) : serverRem;
+                var serverLow = Math.Max(2, RoundDisplaySeconds((int)Math.Round(serverRem * 0.8)));
+                var serverHigh = Math.Max(serverLow + 5, RoundDisplaySeconds((int)Math.Round(serverRem * 1.25)));
+                var serverShort = FormatShortDuration(serverDisplay);
+                var serverTip =
+                    $"跨服排队实时追踪 → {destName}\n" +
+                    $"已等待：{FormatLongDuration(elapsedSec)}\n" +
+                    $"预计剩余：约 {FormatLongDuration(serverDisplay)}（区间 {FormatShortDuration(serverLow)}～{FormatShortDuration(serverHigh)}）";
+                return new WorldTravelQueueEstimate(
+                    true, WorldTravelQueueLevel.Queuing,
+                    $"排队中 ~{serverShort}", $"~{serverShort}", serverTip,
+                    serverDisplay, serverLow, serverHigh, 0.25f, _samples.Count);
+            }
+
+            if (_manualTailPosition > 0)
+            {
+                var manualElapsed = Math.Max(0, (int)((nowMs - _manualTailSetAtMs) / 1000L));
+                var manualRem = Math.Max(0, _manualTailTotalSeconds - manualElapsed);
+                if (manualRem > 0)
+                {
+                    var manualDisplay = manualRem >= 20 ? RoundDisplaySeconds(manualRem) : manualRem;
+                    var manualLow = Math.Max(3, RoundDisplaySeconds((int)Math.Round(manualRem * 0.8)));
+                    var manualHigh = Math.Max(manualLow + 5, RoundDisplaySeconds((int)Math.Round(manualRem * 1.25)));
+                    var manualShort = FormatShortDuration(manualDisplay);
+                    var manualProgress = Math.Clamp((float)manualElapsed / Math.Max(1f, _manualTailTotalSeconds), 0f, 1f);
+                    var manualTip =
+                        $"跨服排队实时追踪 → {destName}\n" +
+                        $"参考队尾：{_manualTailPosition} 人（约 {_manualTailRate:F1} 人/秒，已等 {FormatLongDuration(elapsedSec)}）\n" +
+                        $"预计剩余：约 {FormatLongDuration(manualDisplay)}（区间 {FormatShortDuration(manualLow)}～{FormatShortDuration(manualHigh)}）";
+                    return new WorldTravelQueueEstimate(
+                        true, WorldTravelQueueLevel.Queuing,
+                        $"排队 尾{_manualTailPosition} · ~{manualShort}", $"尾{_manualTailPosition} ~{manualShort}", manualTip,
+                        manualDisplay, manualLow, manualHigh, manualProgress, _samples.Count);
+                }
+                ClearManualTail();
+            }
+
+            var waitedShort = FormatShortDuration(elapsedSec);
+            var pendingTip =
+                $"跨服排队实时追踪 → {destName}\n" +
+                $"已等待：{FormatLongDuration(elapsedSec)}\n" +
+                "暂未读到当前排队人数，右键可输入队尾人数估算";
+            return new WorldTravelQueueEstimate(
+                true, WorldTravelQueueLevel.Queuing,
+                $"排队中 · {waitedShort}", $"已等{waitedShort}", pendingTip,
+                0, 0, 0, 0f, _samples.Count);
         }
-        else if (_dropEvents > 0 && _ewmaDropRate > 0.01)
+
+        // Estimate remaining seconds purely from live queue position, measured drop rate and server estimate.
+        double remainingSec;
+        string rateText;
+        if (_dropEvents > 0 && _ewmaDropRate > 0.01)
         {
             var overallRate = elapsedSec >= 3 && initialPos > pos
                 ? Math.Clamp((initialPos - pos) / (double)elapsedSec, 0.08, 25.0)
@@ -458,27 +493,26 @@ internal sealed class WorldTravelQueueModel
         }
         else
         {
-            var posEstimate = pos / priorRate + 8.0;
-            if (live.QueueEstimatedWaitSeconds is > 0 and <= 1800)
-                remainingSec = 0.55 * live.QueueEstimatedWaitSeconds + 0.45 * posEstimate;
-            else
-                remainingSec = 0.70 * posEstimate + 0.30 * Math.Max(8, _preQueuePriorSeconds - elapsedSec);
-            rateText = $"先验估算约 {priorRate:F1} 人/秒";
+            var posEstimate = pos / priorRate + 5.0;
+            remainingSec = live.QueueEstimatedWaitSeconds is > 0 and <= 1800
+                ? 0.55 * live.QueueEstimatedWaitSeconds + 0.45 * posEstimate
+                : posEstimate;
+            rateText = $"先验约 {priorRate:F1} 人/秒";
         }
 
-        var remInt = Math.Clamp((int)Math.Round(remainingSec), 3, 900);
+        var remInt = Math.Clamp((int)Math.Round(remainingSec), 3, 1800);
         var low = Math.Max(2, RoundDisplaySeconds((int)Math.Round(remInt * 0.8)));
         var high = Math.Max(low + 5, RoundDisplaySeconds((int)Math.Round(remInt * 1.25)));
         var displayRem = remInt >= 20 ? RoundDisplaySeconds(remInt) : remInt;
         var shortDur = FormatShortDuration(displayRem);
 
-        var chipText = pos > 0 ? $"排队 #{pos} · ~{shortDur}" : $"排队中 ~{shortDur}";
-        var compactText = pos > 0 ? $"#{pos} ~{shortDur}" : $"~{shortDur}";
+        var chipText = $"排队 #{pos} · ~{shortDur}";
+        var compactText = $"#{pos} ~{shortDur}";
 
         var tooltip =
             $"跨服排队实时追踪 → {destName}\n" +
-            (pos > 0 ? $"当前排位：第 {pos} 位（已等 {FormatLongDuration(elapsedSec)}）\n" : $"已等待：{FormatLongDuration(elapsedSec)}\n") +
-            $"预计剩余：约 {FormatLongDuration(displayRem)}（区间 {FormatShortDuration(low)}～{FormatShortDuration(high)}）";
+            $"当前排队：{pos} 人（已等 {FormatLongDuration(elapsedSec)}，{rateText}）\n" +
+            $"预计完成：约 {FormatLongDuration(displayRem)}（区间 {FormatShortDuration(low)}～{FormatShortDuration(high)}）";
 
         return new WorldTravelQueueEstimate(
             true, WorldTravelQueueLevel.Queuing,

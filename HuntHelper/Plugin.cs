@@ -147,7 +147,7 @@ namespace HuntHelper
             var freshConfig = loadedConfig == null;
             Configuration = loadedConfig ?? new Configuration();
             Configuration.Initialize(pluginInterface);
-            _queueEstimator = new(clientState, playerState, condition, Configuration, _nearbyPlayers);
+            _queueEstimator = new(clientState, playerState, condition, Configuration, _nearbyPlayers, gameGui);
             if (Configuration.RepairLegacyMapImageVisibility()) Configuration.Save();
             if (!Configuration.AutoMapImagesInitialized)
             {

@@ -1,10 +1,12 @@
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 using HuntHelper.Utilities;
 using System;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 namespace HuntHelper.Managers;
 
@@ -20,7 +22,12 @@ internal sealed class WorldTravelQueueEstimator
     private readonly ICondition _condition;
     private readonly Configuration _config;
     private readonly NearbyPlayerCounter _nearby;
+    private readonly IGameGui? _gameGui;
     private readonly WorldTravelQueueModel _model;
+
+    private static readonly Regex QueuePeopleRegex = new(@"(?:当前排队人数|等待人数|排队人数|当前排位|排位|还有|Position|Waiting)[：:\s#]*(\d{1,4})|第\s*(\d{1,4})\s*(?:位|名|人)|(\d{1,4})\s*(?:人|位)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex WaitMinutesRegex = new(@"(\d{1,3})\s*(?:分钟|分|min|m\b)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex WaitSecondsRegex = new(@"(\d{1,3})\s*(?:秒|sec|s\b)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private long _nextPollMs;
     private WorldTravelLiveState _cachedLive;
@@ -39,13 +46,15 @@ internal sealed class WorldTravelQueueEstimator
         IPlayerState player,
         ICondition condition,
         Configuration config,
-        NearbyPlayerCounter nearby)
+        NearbyPlayerCounter nearby,
+        IGameGui? gameGui = null)
     {
         _client = client;
         _player = player;
         _condition = condition;
         _config = config;
         _nearby = nearby;
+        _gameGui = gameGui;
         _config.WorldTravelQueueSamples ??= new();
         _model = new WorldTravelQueueModel(_config.WorldTravelQueueSamples);
     }
@@ -165,16 +174,76 @@ internal sealed class WorldTravelQueueEstimator
         if (!AgentAccessor.TryRead(condInQueue, condReady, out var live))
         {
             if (!condInQueue && !condReady) return default;
+            var (addonPos, addonWait) = ReadQueueFinderStatusAddon();
             return new WorldTravelLiveState(
                 IsInQueue: true,
-                IsReady: condReady,
+                IsReady: false,
                 DestinationWorldId: 0,
                 DestinationWorldName: string.Empty,
-                QueuePosition: 0,
+                QueuePosition: addonPos,
                 QueueElapsedSeconds: 0,
-                QueueEstimatedWaitSeconds: 0);
+                QueueEstimatedWaitSeconds: addonWait);
+        }
+        if (live.IsInQueue && (live.QueuePosition == 0 || live.QueueEstimatedWaitSeconds == 0))
+        {
+            var (addonPos, addonWait) = ReadQueueFinderStatusAddon();
+            if (live.QueuePosition == 0 && addonPos > 0)
+                live = live with { QueuePosition = addonPos };
+            if (live.QueueEstimatedWaitSeconds == 0 && addonWait > 0)
+                live = live with { QueueEstimatedWaitSeconds = addonWait };
         }
         return live;
+    }
+
+    private unsafe (uint Position, uint EstimatedWaitSeconds) ReadQueueFinderStatusAddon()
+    {
+        if (_gameGui == null) return (0, 0);
+        try
+        {
+            var ptr = _gameGui.GetAddonByName("WorldTravelFinderStatus");
+            if (ptr.IsNull || !ptr.IsVisible) return (0, 0);
+            var addon = (AtkUnitBase*)ptr.Address;
+            if (addon == null || addon->UldManager.NodeList == null) return (0, 0);
+
+            uint pos = 0;
+            uint estSec = 0;
+            var count = addon->UldManager.NodeListCount;
+            for (var i = 0; i < count; i++)
+            {
+                var node = addon->UldManager.NodeList[i];
+                if (node == null || !node->IsVisible() || node->Type != NodeType.Text) continue;
+                var text = ((AtkTextNode*)node)->NodeText.ToString();
+                if (string.IsNullOrWhiteSpace(text)) continue;
+
+                if (pos == 0)
+                {
+                    var m = QueuePeopleRegex.Match(text);
+                    if (m.Success)
+                    {
+                        var digits = m.Groups[1].Success ? m.Groups[1].Value
+                            : m.Groups[2].Success ? m.Groups[2].Value
+                            : m.Groups[3].Value;
+                        if (uint.TryParse(digits, out var parsed) && parsed is > 0 and <= 5000)
+                            pos = parsed;
+                    }
+                }
+                if (estSec == 0)
+                {
+                    var mm = WaitMinutesRegex.Match(text);
+                    var sm = WaitSecondsRegex.Match(text);
+                    uint total = 0;
+                    if (mm.Success && uint.TryParse(mm.Groups[1].Value, out var mins)) total += mins * 60;
+                    if (sm.Success && uint.TryParse(sm.Groups[1].Value, out var secs)) total += secs;
+                    if (total is > 0 and <= 1800) estSec = total;
+                }
+                if (pos > 0 && estSec > 0) break;
+            }
+            return (pos, estSec);
+        }
+        catch
+        {
+            return (0, 0);
+        }
     }
 
     private sealed class AgentWorldTravelAccessor
@@ -275,9 +344,9 @@ internal sealed class WorldTravelQueueEstimator
                 var ptr = (byte*)Pointer.Unbox(boxedPtr);
                 if (ptr == null) return false;
 
-                var inQueue = condInQueue || (_isInQueueOffset.HasValue && *(ptr + _isInQueueOffset.Value) != 0);
-                var ready = condReady || (_isReadyOffset.HasValue && *(ptr + _isReadyOffset.Value) != 0);
-                if (!inQueue && !ready) return true;
+                var inQueue = condInQueue || condReady || (_isInQueueOffset.HasValue && *(ptr + _isInQueueOffset.Value) != 0);
+                var ready = _isReadyOffset.HasValue && *(ptr + _isReadyOffset.Value) != 0;
+                if (!inQueue) return true;
 
                 var destWorldId = _destWorldIdOffset.HasValue ? *(ushort*)(ptr + _destWorldIdOffset.Value) : (ushort)0;
                 var queuePos = _queuePositionOffset.HasValue ? *(uint*)(ptr + _queuePositionOffset.Value) : 0u;

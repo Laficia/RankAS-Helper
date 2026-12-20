@@ -53,13 +53,19 @@ internal static class WorldTravelQueueChecks
         if (cancelledSample != null || afterCancel.EstimatedSeconds != 0 || afterCancel.ChipText != "跨服 0s")
             throw new Exception($"Cancelling queue must reset estimate to zero: {afterCancel}");
 
-        // Restart queue and complete arrival on destination world 1106 -> learns sample.
+        // Restart queue and ensure IsReady does NOT mask queue-position countdown as "跨服 就绪".
         model.UpdateLiveState(q0, 1177, "海猫茶屋", 45, 30_000, utc, out _);
-        var ready = new WorldTravelLiveState(true, true, 1106, "静语庄园", 0, 36, 0);
-        model.UpdateLiveState(ready, 1177, "海猫茶屋", 45, 66_000, utc, out _);
-        var readyEst = model.Estimate(ready, 1177, "海猫茶屋", 1106, "静语庄园", 45, 66_000, utc);
-        if (readyEst.Level != WorldTravelQueueLevel.Ready || readyEst.QueueProgress < 0.99f)
-            throw new Exception($"Ready queue state mismatch: {readyEst}");
+        var readyWithPos = new WorldTravelLiveState(true, true, 1106, "静语庄园", 25, 36, 0);
+        model.UpdateLiveState(readyWithPos, 1177, "海猫茶屋", 45, 66_000, utc, out _);
+        var readyEst = model.Estimate(readyWithPos, 1177, "海猫茶屋", 1106, "静语庄园", 45, 66_000, utc);
+        if (readyEst.Level != WorldTravelQueueLevel.Queuing || !readyEst.ChipText.Contains("#25") || readyEst.ChipText.Contains("就绪") || readyEst.EstimatedSeconds <= 0)
+            throw new Exception($"IsReady must still estimate remaining time from queue position: {readyEst}");
+
+        // When IsReady/IsInQueue is true with position 0 and no server wait estimate, show elapsed wait instead of "就绪".
+        var readyNoPos = new WorldTravelLiveState(true, true, 1106, "静语庄园", 0, 26, 0);
+        var noPosEst = model.Estimate(readyNoPos, 1177, "海猫茶屋", 1106, "静语庄园", 45, 67_000, utc);
+        if (noPosEst.Level != WorldTravelQueueLevel.Queuing || noPosEst.ChipText.Contains("就绪") || !noPosEst.ChipText.Contains("26s"))
+            throw new Exception($"Zero-position active queue must show elapsed wait without saying ready: {noPosEst}");
 
         model.UpdateLiveState(default, 1177, "海猫茶屋", 10, 68_000, utc, out var pending);
         if (pending != null || samples.Count != 0) throw new Exception("Should wait for arrival confirmation before learning");

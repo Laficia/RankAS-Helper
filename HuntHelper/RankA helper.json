@@ -2,7 +2,7 @@
   "Author": "img02 / Laficia",
   "Name": "RankA/S Helper",
   "Punchline": "魔改自 HuntHelper（HHT），你开 28 服 A 车，S 车也开。",
-  "Changelog": "S 车「击杀并推进」支持右键撤回上次推进；跨服排队标签改为仅在排队时计算、取消立即归零，并支持右键输入队尾人数估算等待时间。",
+  "Changelog": "跨服排队不再误显示「跨服 就绪」，改为按当前排队人数与游戏排队窗口实时推算完成时间；未读到人数时显示已等时间或保留手动队尾倒计时。",
   "Description": "基于 img02/HuntHelper 的国服定制版。输入 /hht 打开 A 车，/hhs 打开 S 车，/hh 打开狩猎地图。\n支持按区服和版本管理车序、导入导出分享码、同步 Sonar 与雀巢播报、自定义报点宏，以及 A 怪自动巡点、S 车带车和跨服联动。",
   "Tags": [
     "RankA helper",
