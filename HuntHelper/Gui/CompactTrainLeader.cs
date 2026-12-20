@@ -149,34 +149,37 @@ internal static class CompactTrainLeader
             var width = MathF.Floor(ImGui.GetContentRegionAvail().X);
             var right = ImGui.GetCursorPosX() + width;
             var clock = view.Clock;
+            var coords = "当前坐标";
             const string copy = "复制车序";
             var next = "下一站";
             var advance = "击杀并推进";
             static float Measure(string label) => MathF.Ceiling(ImGui.CalcTextSize(label).X);
             var clockWidth = Measure(clock);
             var reportWidth = Measure("报时");
+            var coordsWidth = Measure(coords);
             var copyWidth = Measure(copy) + 2;
             var nextWidth = Measure(next);
             var advanceWidth = Measure(advance);
-            float Total() => clockWidth + reportWidth + copyWidth + nextWidth + advanceWidth;
+            float Total() => clockWidth + reportWidth + coordsWidth + copyWidth + nextWidth + advanceWidth;
 
             // Five pairs of horizontal insets and four gaps. Keep the full labels whenever
             // tighter spacing is sufficient. Leave any extra space between the groups.
             var minimum = Math.Clamp(MathF.Floor(3 * scale), 2, 4);
-            float budget = width - 14 * minimum;
+            float budget = width - 17 * minimum;
             if (Total() > budget)
             {
                 clock = ShortClock(clock);
                 clockWidth = Measure(clock);
             }
+            if (Total() > budget) coordsWidth = Measure(coords = "坐标");
             if (Total() > budget) advanceWidth = Measure(advance = "击杀推进");
             if (Total() > budget) clockWidth = Measure(clock = "时间");
             if (Total() > budget) advanceWidth = Measure(advance = "推进");
             if (Total() > budget) nextWidth = Measure(next = "下站");
 
-            var spacing = Math.Clamp(MathF.Floor((width - Total()) / 14), minimum,
+            var spacing = Math.Clamp(MathF.Floor((width - Total()) / 17), minimum,
                 MathF.Max(minimum, MathF.Floor(ImGui.GetStyle().ItemSpacing.X)));
-            var factor = Math.Clamp((width - 14 * spacing) / Total(), 0, 1);
+            var factor = Math.Clamp((width - 17 * spacing) / Total(), 0, 1);
             float Fit(float textWidth) => MathF.Floor(textWidth * factor) + 2 * spacing;
             var groupWidth = Fit(copyWidth) + Fit(nextWidth) + Fit(advanceWidth) + 2 * spacing;
             ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(spacing, ImGui.GetStyle().FramePadding.Y));
@@ -185,6 +188,9 @@ internal static class CompactTrainLeader
             ImGui.SameLine(0, spacing);
             Button(NativeTrainAction.LeaderReport, "报时", view.CanReport ? "发送本站报时" : "暂时无法报时",
                 Fit(reportWidth), enabled: view.CanReport, textScale: factor);
+            ImGui.SameLine(0, spacing);
+            Button(NativeTrainAction.LeaderCoords, coords, view.CanReport ? "发送当前站的坐标宏（预录狭缝自动用芒果点位宏）" : "暂时无法发送坐标",
+                Fit(coordsWidth), enabled: view.CanReport, textScale: factor);
             ImGui.SameLine(0, spacing);
             ImGui.SetCursorPosX(right - groupWidth);
             Button(NativeTrainAction.LeaderCopy, copy, "复制剩余车序", Fit(copyWidth), textScale: factor);
@@ -212,6 +218,7 @@ internal static class CompactTrainLeader
         NativeTrainAction.LeaderCall => view.CurrentCallPreview.Length > 0 ? view.CurrentCallPreview : TrainLeaderView.CurrentCall,
         NativeTrainAction.LeaderCopy when view.RoutePreview.Length > 0 => view.RoutePreview,
         NativeTrainAction.LeaderReport when view.ReportPreview.Length > 0 => view.ReportPreview,
+        NativeTrainAction.LeaderCoords when view.CurrentCoordsPreview.Length > 0 => view.CurrentCoordsPreview,
         NativeTrainAction.LeaderNext when view.NextPreview.Length > 0 => view.NextPreview,
         NativeTrainAction.LeaderThank when view.ThanksPreview.Length > 0 => view.ThanksPreview,
         _ => hint,

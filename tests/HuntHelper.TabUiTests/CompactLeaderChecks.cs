@@ -13,7 +13,8 @@ internal static class CompactLeaderChecks
             CanNext: true, CurrentTrigger: "晚风拂月@水晶塔", NextTrigger: "小麦@银泪湖", CanThank: true,
             RoutePreview: "【银泪湖】天外天垓→【水晶塔】克扎玛乌卡湿地",
             ReportPreview: "/sh 狭缝 100% ET 18:00\n/y ET 18:00",
-            NextPreview: "/sh 下一站【水晶塔】伊努索奇<flag>", ThanksPreview: "/sh 感谢本S的触发【晚风拂月@水晶塔】");
+            NextPreview: "/sh 下一站【水晶塔】伊努索奇<flag>", ThanksPreview: "/sh 感谢本S的触发【晚风拂月@水晶塔】",
+            CurrentCoordsPreview: "/sh 请有小异亚的玩家携带小异亚前往银泪湖<flag>触发");
         var view = sample with { Enabled = false };
         var bounds = new Dictionary<NativeTrainAction, (Vector2 Min, Vector2 Max)>();
         var fired = new List<NativeTrainAction>();
@@ -58,7 +59,7 @@ internal static class CompactLeaderChecks
         {
             var time = bounds[LeaderTime];
             var edge = time.Max.X;
-            foreach (var id in new[] { LeaderReport, LeaderCopy, LeaderNext, LeaderAdvance })
+            foreach (var id in new[] { LeaderReport, LeaderCoords, LeaderCopy, LeaderNext, LeaderAdvance })
             {
                 var box = bounds[id];
                 Check(box.Min.Y == time.Min.Y && box.Max.Y == time.Max.Y && box.Min.X > edge && box.Max.X > box.Min.X,
@@ -107,15 +108,17 @@ internal static class CompactLeaderChecks
         view = sample; Frame(); Frame();
         Check(bounds[LeaderTime].Min.Y == bounds[LeaderAdvance].Min.Y, "wide mode should use one button row");
         Check(bounds[LeaderReport].Min.X - bounds[LeaderTime].Max.X < 10 &&
-            bounds[LeaderCopy].Min.X - bounds[LeaderReport].Max.X > 10 &&
+            bounds[LeaderCoords].Min.X - bounds[LeaderReport].Max.X < 10 &&
+            bounds[LeaderCopy].Min.X - bounds[LeaderCoords].Max.X > 10 &&
             bounds[LeaderNext].Min.X - bounds[LeaderCopy].Max.X < 10 && bounds[LeaderNext].Max.X < bounds[LeaderAdvance].Min.X,
-            "time/report should be on the left and copy/next/advance on the right");
+            "time/report/coords should be on the left and copy/next/advance on the right");
         HoverPreview(LeaderCopy, view.RoutePreview);
         HoverPreview(LeaderCall, TrainLeaderView.CurrentCall);
         HoverPreview(LeaderReport, view.ReportPreview);
+        HoverPreview(LeaderCoords, view.CurrentCoordsPreview);
         HoverPreview(LeaderNext, view.NextPreview);
         HoverPreview(LeaderThank, view.ThanksPreview);
-        foreach (var id in new[] { LeaderTime, LeaderReport, LeaderCopy, LeaderNext, LeaderAdvance, LeaderThank, LeaderCall }) Click(id);
+        foreach (var id in new[] { LeaderTime, LeaderReport, LeaderCoords, LeaderCopy, LeaderNext, LeaderAdvance, LeaderThank, LeaderCall }) Click(id);
         Console.WriteLine("PASS Closed S leader hides the panel and wide mode dispatches each action exactly once");
 
         var thank = bounds[LeaderThank];
@@ -178,11 +181,11 @@ internal static class CompactLeaderChecks
         Frame(); Frame();
         CheckSingleRow();
         HoverPreview(LeaderCopy, view.RoutePreview);
-        Click(LeaderCall, false); Click(LeaderReport, false); Click(LeaderNext, false); Click(LeaderAdvance); Click(LeaderUndo); Click(LeaderCopy);
+        Click(LeaderCall, false); Click(LeaderReport, false); Click(LeaderCoords, false); Click(LeaderNext, false); Click(LeaderAdvance); Click(LeaderUndo); Click(LeaderCopy);
         var withRoute = panelBottom;
         view = view with { RoutePreview = "" };
         Frame(); Frame();
-        Check(panelBottom == withRoute && bounds.Count == 9, "copying a route must not open a preview panel or add a close action");
+        Check(panelBottom == withRoute && bounds.Count == 10, "copying a route must not open a preview panel or add a close action");
         view = sample with { CurrentKey = "", Current = "本轮已结束" };
         Frame(); Frame();
         Check(bounds.Count == 1, "finished route must hide live actions");

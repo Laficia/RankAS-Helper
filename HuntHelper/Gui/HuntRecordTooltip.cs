@@ -38,7 +38,7 @@ internal static class HuntRecordTooltip
     {
         var detail = HuntRecordInfo.Describe(mob, out var latest);
         var text = FormattableString.Invariant($"{mob.WorldName} · {map} ({mob.Position.X:0.0}, {mob.Position.Y:0.0})\n{detail}");
-        return (text, ToIcon(mob.Source), ToIcon(latest));
+        return (text, mob.IsEffectivelyPreRecordedPoint ? HuntRecordIcon.None : ToIcon(mob.Source), ToIcon(latest));
     }
 
     internal static void Draw(HuntTrainMob mob, string map, string prefix = "")

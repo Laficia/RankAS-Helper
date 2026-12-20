@@ -92,18 +92,19 @@ internal static class NativeTrainChecks
             for (float width = 220; width <= 1500; width += .5f)
             {
                 var buttons = NativeLeaderButtons.Arrange(width, clock);
-                Require(buttons.Padding >= 2 && buttons.Gap >= 2 && buttons.Inset >= 14);
+                Require(buttons.Padding >= 2 && buttons.Gap >= 2 && buttons.Inset >= (width >= 260 ? 14 : 8));
                 Require(buttons.Padding + buttons.ClockWidth + buttons.Gap <= buttons.ReportX);
-                Require(buttons.ReportX + buttons.ReportWidth + buttons.Gap <= buttons.CopyX);
+                Require(buttons.ReportX + buttons.ReportWidth + buttons.Gap <= buttons.CoordsX);
+                Require(buttons.CoordsX + buttons.CoordsWidth + buttons.Gap <= buttons.CopyX);
                 Require(buttons.CopyX + buttons.CopyWidth + buttons.Gap <= buttons.NextX);
                 Require(buttons.NextX + buttons.NextWidth + buttons.Gap <= buttons.AdvanceX);
                 Require(buttons.AdvanceX + buttons.AdvanceWidth <= width - buttons.Padding);
                 if (width >= 294) Require(buttons.Clock == compact || buttons.Clock == clock);
             }
             var small = NativeLeaderButtons.Arrange(294, clock);
-            Require(small.Clock == compact && small.Copy == "车序" && small.Next == "下站" && small.Advance == "推进");
+            Require(small.Clock == compact && small.Coords == "坐标" && small.Copy == "车序" && small.Next == "下站" && small.Advance == "推进");
             var large = NativeLeaderButtons.Arrange(600, clock);
-            Require(large.Clock == clock && large.Copy == "复制车序" && large.Next == "下一站" && large.Advance == "击杀并推进");
+            Require(large.Clock == clock && large.Coords == "当前坐标" && large.Copy == "复制车序" && large.Next == "下一站" && large.Advance == "击杀并推进");
         }
     }
 

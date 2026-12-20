@@ -11,12 +11,13 @@ internal sealed record NativeTrainRow(string Key, uint Territory, uint Instance,
     bool Missing, bool Dead, bool Selected, bool CanTeleport, bool CanMove, string MoveReason, string Tooltip,
     string TeleportTooltip = "", uint WorldId = 0, string WorldName = "",
     bool IsLeaderCurrent = false, string Trigger = "", bool TravelTarget = false,
-    HuntRecordIcon OriginIcon = HuntRecordIcon.None, HuntRecordIcon UpdateIcon = HuntRecordIcon.None);
+    HuntRecordIcon OriginIcon = HuntRecordIcon.None, HuntRecordIcon UpdateIcon = HuntRecordIcon.None,
+    bool UseRiftMacro = false);
 internal sealed record TrainLeaderView(bool Enabled, string CurrentKey, string Current, string Next,
     string Clock, string Countdown, string Progress, bool CanUndo, string Feedback, bool CanReport,
     bool CanNext = false, string CurrentTrigger = "", string NextTrigger = "", string RoutePreview = "", bool StartsCountdown = false,
     bool CanThank = false, string ReportPreview = "", string NextPreview = "", string ThanksPreview = "", string CurrentCallPreview = "",
-    int CurrentStation = 0, int TotalStations = 0, int CompletedStations = 0)
+    int CurrentStation = 0, int TotalStations = 0, int CompletedStations = 0, string CurrentCoordsPreview = "")
 {
     internal const string CurrentCall = HuntHelper.Utilities.HuntPointMacroSettings.DefaultCurrentCall;
 }
@@ -25,7 +26,8 @@ internal sealed record NativeTrainSnapshot(bool Visible, string Rank, uint World
     bool Recording, bool Patrol, bool Moving, string Status,
     IReadOnlyList<NativeTrainTab> Worlds, IReadOnlyList<NativeTrainTab> Versions, IReadOnlyList<NativeTrainRow> Rows,
     NativeClearSnapshot? Clear = null, bool AllWorlds = false, TrainLeaderView? Leader = null, bool Verifying = false,
-    string RecordingSummary = "", string QueueEstimateText = "")
+    string RecordingSummary = "", string QueueEstimateText = "",
+    string AllFilterLabel = "全部", IReadOnlyList<NativeTrainTab>? SAllFilters = null)
 {
     internal uint? SelectedVersion => Versions.FirstOrDefault(tab => tab.Selected)?.Id;
     internal bool InlineWorlds => AllWorlds && Rank == "S";
@@ -57,6 +59,9 @@ internal sealed record NativeTrainSnapshot(bool Visible, string Rank, uint World
         Verifying == other.Verifying &&
         RecordingSummary == other.RecordingSummary &&
         QueueEstimateText == other.QueueEstimateText &&
+        AllFilterLabel == other.AllFilterLabel &&
+        ((SAllFilters == null && other.SAllFilters == null) ||
+            (SAllFilters != null && other.SAllFilters != null && SAllFilters.SequenceEqual(other.SAllFilters))) &&
         Clear == other.Clear &&
         Leader == other.Leader &&
         Worlds.SequenceEqual(other.Worlds) &&
@@ -76,6 +81,8 @@ internal enum NativeTrainAction
     LeaderToggle, LeaderTime, LeaderCopy, LeaderCall, LeaderReport, LeaderNext, LeaderAdvance, LeaderThank, LeaderUndo,
     EditTrigger,
     ThankTrigger,
+    AllFilter,
+    LeaderCoords,
 }
 
 internal sealed record NativeClearSnapshot(string Token, string Rank, string Scope, int Count, int WorldCount, bool AllWorlds);

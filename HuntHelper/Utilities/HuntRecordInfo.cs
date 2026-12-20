@@ -10,14 +10,16 @@ public static class HuntRecordInfo
 
     internal static string Describe(HuntTrainMob mob, out HuntRecordSource updatedBy)
     {
-        var source = mob.Source switch
-        {
-            HuntRecordSource.Scan => "现场扫描",
-            HuntRecordSource.Sonar => "Sonar",
-            HuntRecordSource.Nest => "雀巢",
-            HuntRecordSource.Import => "分享码导入",
-            _ => "历史记录（来源未知）",
-        };
+        var source = mob.IsEffectivelyPreRecordedPoint
+            ? (mob.PointTriggerPercent.HasValue ? $"预录点位（概率 {mob.PointTriggerPercent.Value}%）" : "预录点位")
+            : mob.Source switch
+            {
+                HuntRecordSource.Scan => "现场扫描",
+                HuntRecordSource.Sonar => "Sonar",
+                HuntRecordSource.Nest => "雀巢",
+                HuntRecordSource.Import => "分享码导入",
+                _ => "历史记录（来源未知）",
+            };
         var sonar = mob.SonarUpdatedUtc.GetValueOrDefault();
         var nest = mob.NestUpdatedUtc.GetValueOrDefault();
         updatedBy = HuntRecordSource.Unknown;

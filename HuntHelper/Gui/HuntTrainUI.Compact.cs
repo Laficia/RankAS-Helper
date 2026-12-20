@@ -398,7 +398,10 @@ public partial class HuntTrainUI
                 reason.Length == 0 ? "使用 vnavmesh 前往该点位" : reason, scale))
                 _navigation.TryMoveToHunt(mob);
             ImGui.SameLine();
-            if (DrawCompactAction(rowAction, FontAwesomeIcon.MapMarkerAlt, "坐标", buttonSize, !mob.Dead, "发送点位预设宏", scale))
+            var coordTip = _isS && HuntHelper.Managers.HuntPointMacroManager.UsesRiftPointMacro(mob, "S")
+                ? "发送狭缝点位宏（预录点位）"
+                : "发送点位预设宏";
+            if (DrawCompactAction(rowAction, FontAwesomeIcon.MapMarkerAlt, "坐标", buttonSize, !mob.Dead, coordTip, scale))
                 _macros?.Send(mob, _rankLabel);
             ImGui.TableSetColumnIndex(actionColumn + 1);
             ImGui.SetCursorPosY(rowY + checkOffset);
@@ -841,7 +844,10 @@ public partial class HuntTrainUI
                 ImGui.SetKeyboardFocusHere();
                 _focusQueueTailInput = false;
             }
-            var enterPressed = ImGui.InputInt("##QueueTailInput", ref _queueTailDraft, 10, 50, flags: ImGuiInputTextFlags.EnterReturnsTrue);
+            // Do not use EnterReturnsTrue: clicking the adjacent 计算 button blurs InputInt and reverts uncommitted edits.
+            ImGui.InputInt("##QueueTailInput", ref _queueTailDraft, 10, 50, flags: ImGuiInputTextFlags.AutoSelectAll);
+            var enterPressed = ImGui.IsItemDeactivatedAfterEdit() &&
+                (ImGui.IsKeyPressed(ImGuiKey.Enter) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter));
             _queueTailDraft = Math.Clamp(_queueTailDraft, 0, 5000);
             ImGui.SameLine(0, 6f * scale);
             if (ImGui.Button("计算") || enterPressed)
@@ -905,6 +911,89 @@ public partial class HuntTrainUI
         draw.PushClipRect(min, min + size, true);
         draw.AddText(UiBuilder.IconFont, iconSize, new(min.X + padding, min.Y + MathF.Floor((height - glyphSize.Y) / 2)), fgCol, glyph, 0);
         draw.AddText(new(min.X + padding + glyphSize.X + gap, min.Y + MathF.Floor((height - textSize.Y) / 2)), fgCol, label);
+        draw.PopClipRect();
+    }
+
+    private void DrawSplitMacroChip(float scale, float height, bool compact)
+    {
+        if (!_isS || _macros == null) return;
+        var glyph = FontAwesomeIcon.Bullhorn.ToIconString();
+        var iconSize = ImGui.GetFontSize() * (compact ? 0.85f : 0.90f);
+        Vector2 glyphSize;
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+            glyphSize = ImGui.CalcTextSize(glyph) * (iconSize / MathF.Max(1f, ImGui.GetFontSize()));
+
+        var padding = (compact ? 9 : 11) * scale;
+        var gap = 5 * scale;
+        float MeasureWidth(string text) => MathF.Ceiling(padding * 2 + glyphSize.X + gap + ImGui.CalcTextSize(text).X);
+
+        const string fullLabel = "分流宏";
+        const string compactLabel = "分流";
+        var fullWidth = MeasureWidth(fullLabel);
+        var compactWidth = MeasureWidth(compactLabel);
+        var spacing = ImGui.GetStyle().ItemSpacing.X;
+        var sameLineAvail = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X - ImGui.GetItemRectMax().X - spacing;
+
+        string label;
+        float width;
+        if (fullWidth <= sameLineAvail + 0.5f)
+        {
+            ImGui.SameLine();
+            label = fullLabel;
+            width = fullWidth;
+        }
+        else if (compactWidth <= sameLineAvail + 0.5f)
+        {
+            ImGui.SameLine();
+            label = compactLabel;
+            width = compactWidth;
+        }
+        else
+        {
+            label = fullLabel;
+            width = fullWidth;
+        }
+
+        var size = new Vector2(width, height);
+        var min = ImGui.GetCursorScreenPos();
+        var busy = _macros.Busy;
+        var template = string.IsNullOrWhiteSpace(_config.PointMacros.SplitShoutTemplate)
+            ? HuntPointMacroSettings.DefaultSplitMacro
+            : _config.PointMacros.SplitShoutTemplate;
+        var clicked = ImGui.InvisibleButton("##SSplitMacroChip", size);
+        var hovered = ImGui.IsItemHovered();
+        var active = ImGui.IsItemActive();
+        if (clicked && !busy)
+        {
+            _macros.SendTemplate(template, SelectedMacroMob, "S");
+            _trainActionMessage = _macros.Busy ? "" : _macros.Status;
+        }
+        if (hovered)
+        {
+            var tip = busy
+                ? "坐标宏正在发送，请稍候完成后再发分流宏"
+                : $"点击发送分流宏（可在「功能 → 喊话模板 → 分流宏」修改）\n{template}";
+            ImGui.SetTooltip(tip);
+        }
+
+        var text = TrainTheme.Color(ImGuiCol.Text);
+        var fg = busy
+            ? ImGui.GetColorU32(TrainTheme.Muted(.35f))
+            : ImGui.GetColorU32(hovered ? Vector4.One : Vector4.Lerp(text, TrainTheme.Color(ImGuiCol.CheckMark), .18f));
+        var bg = busy
+            ? ImGui.GetColorU32(ImGuiCol.FrameBg, .35f)
+            : active
+                ? ImGui.GetColorU32(ImGuiCol.ButtonActive, .85f)
+                : hovered
+                    ? ImGui.GetColorU32(ImGuiCol.ButtonHovered, .42f)
+                    : ImGui.GetColorU32(ImGuiCol.FrameBg, .55f);
+
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(min, min + size, bg, height / 2);
+        var textSize = ImGui.CalcTextSize(label);
+        draw.PushClipRect(min, min + size, true);
+        draw.AddText(UiBuilder.IconFont, iconSize, new(min.X + padding, min.Y + MathF.Floor((height - glyphSize.Y) / 2)), fg, glyph, 0);
+        draw.AddText(new(min.X + padding + glyphSize.X + gap, min.Y + MathF.Floor((height - textSize.Y) / 2)), fg, label);
         draw.PopClipRect();
     }
 

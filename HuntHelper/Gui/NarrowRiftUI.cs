@@ -573,19 +573,25 @@ internal sealed partial class NarrowRiftUI : IDisposable
     private string AddSpotToSRank(
         uint worldId, string worldName, uint instance,
         uint mobId, string fallbackName, uint territoryId, uint mapId, string mapName,
-        float x, float y)
+        float x, float y, bool isPreRecorded = false, int? triggerPercent = null)
     {
         var wid = worldId != 0 ? worldId : TryResolveWorldId(worldName);
         if (wid == 0)
             return $"未找到服务器「{worldName}」的 ID，无法加入 S 车。";
         var dc = ResolveDcForWorld(worldName, wid);
         var mob = new HuntTrainMob(fallbackName, mobId, territoryId, mapId, instance, mapName,
-            new Vector2(x, y), DateTime.UtcNow, worldId: wid, worldName: worldName, dataCenterName: dc);
+            new Vector2(x, y), DateTime.UtcNow, worldId: wid, worldName: worldName, dataCenterName: dc)
+        {
+            IsPreRecordedPoint = isPreRecorded,
+            PointTriggerPercent = isPreRecorded ? triggerPercent : null,
+        };
         var res = sRankManager.AddManualLiveMob(mob);
         var label = FormatWorldLine(worldName, instance);
         return res switch
         {
-            RelayRecordResult.Added => $"已加入 S 车：{label} · {mob.Name} ({x:0.0}, {y:0.0})",
+            RelayRecordResult.Added => isPreRecorded
+                ? $"已预录加入 S 车：{label} · {mob.Name} ({x:0.0}, {y:0.0})"
+                : $"已加入 S 车：{label} · {mob.Name} ({x:0.0}, {y:0.0})",
             RelayRecordResult.Updated => $"已更新 S 车记录：{label} · {mob.Name} ({x:0.0}, {y:0.0})",
             _ => string.IsNullOrWhiteSpace(sRankManager.ActionError) ? "加入 S 车失败，请稍后重试。" : $"加入 S 车失败：{sRankManager.ActionError}"
         };

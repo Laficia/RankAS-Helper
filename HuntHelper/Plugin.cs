@@ -480,7 +480,8 @@ namespace HuntHelper
 
         private void ScanHuntTrain()
         {
-            if (!TrainManager.CanRecord && !SRankManager.RecordTrain) return;
+            var scanPreRecordedS = SRankManager.HasPreRecordedLiving;
+            if (!TrainManager.CanRecord && !SRankManager.RecordTrain && !scanPreRecordedS) return;
             var now = Environment.TickCount64;
             if (now < _nextTrainScan) return;
             _nextTrainScan = now + 250;
@@ -495,8 +496,13 @@ namespace HuntHelper
                     if (obj is IBattleNpc mob && HuntManager.IsHunt(mob.NameId))
                     {
                         if (TrainManager.CanRecord) HuntManager.AddToTrain(mob, territory, ClientState.MapId, instance, name, scale);
-                        if (SRankManager.RecordTrain && !mob.IsDead && mob.CurrentHp > 0 && mob.MaxHp > 1 && HuntManager.GetSRankVersion(mob.NameId).HasValue)
-                            SRankManager.ObserveMob(mob,true,territory,ClientState.MapId,instance,name,scale);
+                        if (!mob.IsDead && mob.CurrentHp > 0 && mob.MaxHp > 1 && HuntManager.GetSRankVersion(mob.NameId).HasValue)
+                        {
+                            if (SRankManager.RecordTrain)
+                                SRankManager.ObserveMob(mob, true, territory, ClientState.MapId, instance, name, scale);
+                            else if (scanPreRecordedS)
+                                SRankManager.PromoteExistingPreRecordedScan(mob, territory, instance, scale);
+                        }
                     }
                 _lastTrainScanError = null;
             }

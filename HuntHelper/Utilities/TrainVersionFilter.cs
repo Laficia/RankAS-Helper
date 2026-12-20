@@ -1,9 +1,82 @@
+using HuntHelper.Managers;
 using HuntHelper.Managers.Hunts.Models;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 
 namespace HuntHelper.Utilities;
+
+public enum STrainAllFilter
+{
+    All,
+    V7S,
+    V6S,
+    V5S,
+    V65S,
+    V432S,
+    NarrowRift,
+    Kirlirger,
+    PreRecorded,
+}
+
+public static class STrainAllFilterHelper
+{
+    public static readonly STrainAllFilter[] AllValues =
+    [
+        STrainAllFilter.All,
+        STrainAllFilter.V7S,
+        STrainAllFilter.V6S,
+        STrainAllFilter.V5S,
+        STrainAllFilter.V65S,
+        STrainAllFilter.V432S,
+        STrainAllFilter.NarrowRift,
+        STrainAllFilter.Kirlirger,
+        STrainAllFilter.PreRecorded,
+    ];
+
+    public static string Label(STrainAllFilter filter) => filter switch
+    {
+        STrainAllFilter.V7S => "7S",
+        STrainAllFilter.V6S => "6S",
+        STrainAllFilter.V5S => "5S",
+        STrainAllFilter.V65S => "65S",
+        STrainAllFilter.V432S => "432S",
+        STrainAllFilter.NarrowRift => "狭缝",
+        STrainAllFilter.Kirlirger => "奥山",
+        STrainAllFilter.PreRecorded => "预录点位S",
+        _ => "全部",
+    };
+
+    public static string ChipLabel(STrainAllFilter filter) => filter switch
+    {
+        STrainAllFilter.All => "全部",
+        STrainAllFilter.PreRecorded => "全部·预录S",
+        _ => $"全部·{Label(filter)}",
+    };
+
+    public static bool Matches(HuntTrainMob mob, int? version, STrainAllFilter filter) => filter switch
+    {
+        STrainAllFilter.All => true,
+        STrainAllFilter.V7S => version == 7,
+        STrainAllFilter.V6S => version == 6,
+        STrainAllFilter.V5S => version == 5,
+        STrainAllFilter.V65S => version is 5 or 6,
+        STrainAllFilter.V432S => version is 2 or 3 or 4,
+        STrainAllFilter.NarrowRift => mob.MobID == NarrowRiftBucketClient.MobId,
+        STrainAllFilter.Kirlirger => mob.MobID == KirlirgerClient.MobId,
+        STrainAllFilter.PreRecorded => mob.IsEffectivelyPreRecordedPoint,
+        _ => true,
+    };
+
+    public static int CountMatches(IReadOnlyList<HuntTrainMob> records, Func<HuntTrainMob, int?> versionOf, STrainAllFilter filter)
+    {
+        if (filter == STrainAllFilter.All) return records.Count;
+        var count = 0;
+        for (var i = 0; i < records.Count; i++)
+            if (Matches(records[i], versionOf(records[i]), filter)) count++;
+        return count;
+    }
+}
 
 /// <summary>Filters a server's existing records without changing their storage or indices.</summary>
 public sealed class TrainVersionFilter
@@ -21,6 +94,8 @@ public sealed class TrainVersionFilter
         _rosterIds = roster?.Entries.GroupBy(e => e.Version)
             .ToDictionary(group => group.Key, group => group.Select(e => e.NameId).ToHashSet()) ?? new();
     }
+
+    internal int? VersionOf(HuntTrainMob mob) => _aRankVersion(mob);
 
     private int Category(HuntTrainMob mob) => _aRankVersion(mob) is { } version && version >= 2 ? version : 0;
 

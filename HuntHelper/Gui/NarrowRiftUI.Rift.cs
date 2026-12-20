@@ -798,11 +798,13 @@ internal sealed partial class NarrowRiftUI
                             ? FocusSpotInSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId)
                             : AddSpotToSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId,
                                 NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId,
-                                NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y);
+                                NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y,
+                                isPreRecorded: true,
+                                triggerPercent: stop.Stage == RiftBucketStage.Forced ? Math.Max(100, stop.Percent) : stop.Stage == RiftBucketStage.Open ? stop.Percent : 0);
                     if (ImGui.IsItemHovered())
                         ImGui.SetTooltip(alreadyInS
                             ? "S 车已收录该服狭缝；点击直接打开 S 车并定位该条记录"
-                            : "将该狭缝点位直接加入 S 车（效果等同于抓取到正常出现的 S 怪）");
+                            : "将该狭缝点位预录加入 S 车（同服跟随已有顺序，否则按触发概率降序排列）");
 
                     ImGui.PopID();
                 }
@@ -973,11 +975,13 @@ internal sealed partial class NarrowRiftUI
                 ? FocusSpotInSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId)
                 : AddSpotToSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId,
                     NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId,
-                    NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y);
+                    NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y,
+                    isPreRecorded: true,
+                    triggerPercent: stop.Stage == RiftBucketStage.Forced ? Math.Max(100, stop.Percent) : stop.Stage == RiftBucketStage.Open ? stop.Percent : 0);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(alreadyInS
                 ? "S 车已收录该服狭缝；点击直接打开 S 车并定位该条记录"
-                : "将该狭缝点位直接加入 S 车（效果等同于抓取到一只正常出现的 S 怪）");
+                : "将该狭缝点位预录加入 S 车（同服跟随已有顺序，否则按触发概率降序排列）");
     }
 
     private void GoToRiftStop(RiftBucketStopRow stop)

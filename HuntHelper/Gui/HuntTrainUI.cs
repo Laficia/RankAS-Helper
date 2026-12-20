@@ -36,6 +36,8 @@ public partial class HuntTrainUI : IDisposable
     private uint? _displayedWorld;
     private bool AllWorldsSelected { get; set; }
     private uint DisplayWorldId => AllWorldsSelected ? uint.MaxValue : _trainManager.SelectedWorldId;
+    private STrainAllFilter _allSFilter = STrainAllFilter.All;
+    private bool HasActiveAllSFilter => _isS && AllWorldsSelected && _allSFilter != STrainAllFilter.All;
     private int _allSelectedIndex;
     private List<HuntTrainMob> _allRecords = new();
     private long _allRecordsRevision = -1;
@@ -84,11 +86,13 @@ public partial class HuntTrainUI : IDisposable
         _focusWindowRequested = true;
         if (!AllWorldsSelected || FindSelection(_mobList, target) < 0)
             SelectDisplayedWorld(worldId);
+        else if (HasActiveAllSFilter && !STrainAllFilterHelper.Matches(target, _versions.VersionOf(target), _allSFilter))
+            _allSFilter = STrainAllFilter.All;
 
         var idx = FindSelection(_mobList, target);
         if (!VisibleIndices.Contains(idx))
         {
-            var targetVer = _versions.Groups(_mobList).FirstOrDefault(g => g.Version.HasValue && _versions.IndicesForVersion(g.Version, _mobList).Contains(idx)).Version;
+            var targetVer = CurrentGroups().FirstOrDefault(g => g.Version.HasValue && _versions.IndicesForVersion(g.Version, _mobList).Contains(idx)).Version;
             _versions.Select(DisplayWorldId, targetVer);
         }
         _selectedIndex = FindSelection(_mobList, target);
@@ -173,11 +177,11 @@ public partial class HuntTrainUI : IDisposable
             return _allRecords;
         }
     }
-    private List<int> VisibleIndices => _versions.VisibleIndices(DisplayWorldId, _mobList);
+    private List<int> VisibleIndices => ResolveTrainView().Visible;
     private List<HuntTrainMob> VisibleMobs => VisibleIndices.Select(i => _mobList[i]).ToList();
     public HuntTrainMob? SelectedMacroMob => _selectedIndex >= 0 && _selectedIndex < _mobList.Count && VisibleIndices.Contains(_selectedIndex)
         ? _mobList[_selectedIndex] : null;
-    private string VersionLabel => _versions.SelectedGroup(DisplayWorldId, _versions.Groups(_mobList)).Label ?? "全部";
+    private string VersionLabel => _versions.SelectedGroup(DisplayWorldId, CurrentGroups()).Label ?? "全部";
     private readonly IReadOnlyList<HuntTrainMob> _importedTrain;
 
     //import new is basically the same as import all but doesn't delete anything, think it's fine to leave as default
@@ -279,12 +283,47 @@ public partial class HuntTrainUI : IDisposable
     // This view lives for one draw only. Rebuild it immediately when a tab action changes the records or filter.
     private readonly record struct TrainView(List<TrainVersionGroup> Groups, TrainVersionGroup Selected, List<int> Visible);
 
+    private List<TrainVersionGroup> CurrentGroups()
+    {
+        var records = _mobList;
+        if (!HasActiveAllSFilter) return _versions.Groups(records);
+        var matching = new List<HuntTrainMob>();
+        for (var i = 0; i < records.Count; i++)
+            if (STrainAllFilterHelper.Matches(records[i], _versions.VersionOf(records[i]), _allSFilter))
+                matching.Add(records[i]);
+        return _versions.Groups(matching);
+    }
+
     private TrainView ResolveTrainView(List<TrainVersionGroup>? groups = null)
     {
         var records = _mobList;
-        groups ??= _versions.Groups(records);
-        var selected = _versions.SelectedGroup(DisplayWorldId, groups);
-        return new(groups, selected, _versions.IndicesForVersion(selected.Version, records));
+        if (!HasActiveAllSFilter)
+        {
+            groups ??= _versions.Groups(records);
+            var selected = _versions.SelectedGroup(DisplayWorldId, groups);
+            return new(groups, selected, _versions.IndicesForVersion(selected.Version, records));
+        }
+        var matching = new List<HuntTrainMob>();
+        var map = new List<int>();
+        for (var i = 0; i < records.Count; i++)
+        {
+            if (!STrainAllFilterHelper.Matches(records[i], _versions.VersionOf(records[i]), _allSFilter)) continue;
+            matching.Add(records[i]);
+            map.Add(i);
+        }
+        groups ??= _versions.Groups(matching);
+        var sel = _versions.SelectedGroup(DisplayWorldId, groups);
+        var localVisible = _versions.IndicesForVersion(sel.Version, matching);
+        var visible = new List<int>(localVisible.Count);
+        for (var i = 0; i < localVisible.Count; i++) visible.Add(map[localVisible[i]]);
+        return new(groups, sel, visible);
+    }
+
+    private void SelectAllSFilter(STrainAllFilter filter)
+    {
+        if (!_isS) return;
+        _allSFilter = filter;
+        SelectAllWorlds();
     }
 
     private TrainView DrawWorldTabs(HuntTrainWorld current, IReadOnlyList<HuntTrainWorld> worlds, TrainView view)
@@ -295,13 +334,36 @@ public partial class HuntTrainUI : IDisposable
         DrawNearbyChip(scale, pillHeight, compact);
         ImGui.SameLine();
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 16 * scale);
-        var allWidth = MathF.Ceiling(ImGui.CalcTextSize("全部").X + (compact ? 20 : 24) * scale);
+        var allLabel = _isS && _allSFilter != STrainAllFilter.All ? STrainAllFilterHelper.ChipLabel(_allSFilter) : "全部";
+        var allWidth = MathF.Ceiling(ImGui.CalcTextSize(allLabel).X + (compact ? 20 : 24) * scale);
         var showAll = new TrainTheme(AllWorldsSelected ? TrainButtonTone.Accent : TrainButtonTone.Ghost)
-            .Button("全部###AllTrainWorlds", new Vector2(allWidth, pillHeight));
+            .Button($"{allLabel}###AllTrainWorlds", new Vector2(allWidth, pillHeight));
         ImGui.PopStyleVar();
         if (showAll) SelectAllWorlds();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("按服务器标签顺序查看全部已录入记录");
-        if (_isS) DrawQueueEstimateChip(scale, pillHeight, compact);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(_isS
+                ? $"当前筛选：{STrainAllFilterHelper.Label(_allSFilter)}\n左键查看全部服务器；右键筛选 7S / 6S / 5S / 65S / 432S / 狭缝 / 奥山 / 预录点位S"
+                : "按服务器标签顺序查看全部已录入记录");
+        var filterChanged = false;
+        if (_isS && ImGui.BeginPopupContextItem("###AllTrainWorldsFilterMenu"))
+        {
+            var allMobs = _trainManager.GetAllTrainRecords(_settings.HuntTrainWorldTabOrder);
+            foreach (var f in STrainAllFilterHelper.AllValues)
+            {
+                var count = STrainAllFilterHelper.CountMatches(allMobs, _versions.VersionOf, f);
+                if (ImGui.MenuItem($"{STrainAllFilterHelper.Label(f)} ({count})", string.Empty, _allSFilter == f))
+                {
+                    SelectAllSFilter(f);
+                    filterChanged = true;
+                }
+            }
+            ImGui.EndPopup();
+        }
+        if (_isS)
+        {
+            DrawQueueEstimateChip(scale, pillHeight, compact);
+            DrawSplitMacroChip(scale, pillHeight, compact);
+        }
         var action = _worldTabs.Draw(worlds, DisplayWorldId, _settings.HuntTrainWorldTabOrder, scale, compact);
         if (action.Selected is { } selected) SelectDisplayedWorld(selected);
         if (action.Deleted is { } deleted)
@@ -317,7 +379,7 @@ public partial class HuntTrainUI : IDisposable
             }
         }
         if (action.OrderChanged || action.Deleted.HasValue) _config.Save();
-        if (showAll || action.Selected.HasValue || action.Deleted.HasValue || action.OrderChanged)
+        if (showAll || filterChanged || action.Selected.HasValue || action.Deleted.HasValue || action.OrderChanged)
             view = ResolveTrainView();
         ClampSelection(view.Visible);
         return view;
@@ -420,8 +482,14 @@ public partial class HuntTrainUI : IDisposable
         return view;
     }
 
-    private void ClearVersionTab(int? version) =>
-        ClearDisplayedRecords(_versions.IndicesForVersion(version, _mobList).Select(i => _mobList[i]).ToList());
+    private void ClearVersionTab(int? version)
+    {
+        var records = _mobList;
+        var indices = _versions.IndicesForVersion(version, records);
+        if (HasActiveAllSFilter)
+            indices = indices.Where(i => STrainAllFilterHelper.Matches(records[i], _versions.VersionOf(records[i]), _allSFilter)).ToList();
+        ClearDisplayedRecords(indices.Select(i => records[i]).ToList());
+    }
 
     private void ClearDisplayedRecords(IReadOnlyList<HuntTrainMob> records)
     {

@@ -22,7 +22,7 @@ internal sealed partial class NativeTrainWindow
         private readonly TextNode stationHeader, progressText, current, nextLabel, next, timerLabel, countdown, feedback;
         private readonly TextNode currentTrigger, nextTrigger;
         private readonly ProgressBarNode progressBar;
-        private readonly TextButtonNode currentLabel, clock, report, copy, sendNext, advance, thanks, undo;
+        private readonly TextButtonNode currentLabel, clock, report, sendCoords, copy, sendNext, advance, thanks, undo;
         private TrainLeaderView? shown;
         private readonly NativeLeaderPress press = new();
         private string currentKey = "";
@@ -91,6 +91,7 @@ internal sealed partial class NativeTrainWindow
             clock = ActionButton("设置开怪时间", NativeTrainAction.LeaderTime, "设置当前站的 ET、LT 或 LT 倒计时时间", ButtonTextureType.ButtonB);
             copy = ActionButton("复制车序", NativeTrainAction.LeaderCopy, "复制剩余车序", ButtonTextureType.ButtonB);
             report = ActionButton("报时", NativeTrainAction.LeaderReport, "播报当前站开怪时间", ButtonTextureType.ButtonB);
+            sendCoords = ActionButton("当前坐标", NativeTrainAction.LeaderCoords, "播报当前站坐标宏（预录狭缝自动用芒果点位宏）", ButtonTextureType.ButtonB);
             sendNext = ActionButton("下一站", NativeTrainAction.LeaderNext, "发送下一站 S 车宏，不标记死亡", ButtonTextureType.ButtonB);
             advance = ActionButton("击杀并推进", NativeTrainAction.LeaderAdvance, "标记当前怪物死亡并切换下一站", ButtonTextureType.ButtonA);
             thanks = ActionButton("感谢触发", NativeTrainAction.LeaderThank, "感谢当前站的触发人", ButtonTextureType.ButtonB);
@@ -144,6 +145,8 @@ internal sealed partial class NativeTrainWindow
                 copy.TextTooltip = NativeLeaderHints.Route(view.RoutePreview);
             if (shown?.ReportPreview != view.ReportPreview)
                 report.TextTooltip = view.ReportPreview.Length > 0 ? view.ReportPreview : "暂无可发送的报时信息";
+            if (shown?.CurrentCoordsPreview != view.CurrentCoordsPreview)
+                sendCoords.TextTooltip = view.CurrentCoordsPreview.Length > 0 ? view.CurrentCoordsPreview : "暂无可发送的当前站坐标";
             if (shown?.NextPreview != view.NextPreview)
                 sendNext.TextTooltip = view.NextPreview.Length > 0 ? view.NextPreview : "暂无下一站";
             if (shown?.ThanksPreview != view.ThanksPreview)
@@ -183,7 +186,7 @@ internal sealed partial class NativeTrainWindow
                 currentLabel.IsVisible = nextLabel.IsVisible = next.IsVisible = false;
                 currentTrigger.IsVisible = nextTrigger.IsVisible = thanks.IsVisible = false;
                 timerRule.IsVisible = timerLabel.IsVisible = countdown.IsVisible = false;
-                clock.IsVisible = copy.IsVisible = report.IsVisible = sendNext.IsVisible = advance.IsVisible = false;
+                clock.IsVisible = copy.IsVisible = report.IsVisible = sendCoords.IsVisible = sendNext.IsVisible = advance.IsVisible = false;
                 divider.IsVisible = false;
 
                 var hasFeedback = view.Feedback.Length > 0;
@@ -281,7 +284,7 @@ internal sealed partial class NativeTrainWindow
 
             timerRule.Color = NativeUiStyle.LeaderCardBorder();
             timerRule.IsVisible = timerLabel.IsVisible = countdown.IsVisible = true;
-            clock.IsVisible = copy.IsVisible = report.IsVisible = sendNext.IsVisible = advance.IsVisible = true;
+            clock.IsVisible = copy.IsVisible = report.IsVisible = sendCoords.IsVisible = sendNext.IsVisible = advance.IsVisible = true;
             divider.IsVisible = true;
             Place(divider, 8, bounds.ActionY - 4, width - 16, 4);
 
@@ -299,16 +302,19 @@ internal sealed partial class NativeTrainWindow
             var actionY = bounds.ActionY + 1;
             Place(clock, buttons.Padding + 4, actionY, buttons.ClockWidth, 24);
             Place(report, buttons.ReportX + 4, actionY, buttons.ReportWidth, 24);
+            Place(sendCoords, buttons.CoordsX + 4, actionY, buttons.CoordsWidth, 24);
             Place(copy, buttons.CopyX + 4, actionY, buttons.CopyWidth, 24);
             Place(sendNext, buttons.NextX + 4, actionY, buttons.NextWidth, 24);
             Place(advance, buttons.AdvanceX + 4, actionY, buttons.AdvanceWidth, 24);
             clock.String = buttons.Clock;
             clock.TextTooltip = view.Clock + "\n设置 ET、LT 或 LT 倒计时时间";
+            sendCoords.String = buttons.Coords;
             copy.String = buttons.Copy;
             sendNext.String = buttons.Next;
             advance.String = buttons.Advance;
             NativeUiStyle.StyleButton(clock, enabled: true);
             NativeUiStyle.StyleButton(report, enabled: view.CanReport);
+            NativeUiStyle.StyleButton(sendCoords, enabled: view.CanReport);
             NativeUiStyle.StyleButton(copy, enabled: true);
             NativeUiStyle.StyleButton(sendNext, enabled: view.CanNext);
             NativeUiStyle.StyleButton(advance, enabled: true, primary: true);

@@ -62,6 +62,11 @@ public partial class HuntTrainMob
         else if (report.Source == HuntRecordSource.Nest && report.NestUpdatedUtc > NestUpdatedUtc.GetValueOrDefault())
             NestUpdatedUtc = report.NestUpdatedUtc;
         else return false;
+        if (report.Source is HuntRecordSource.Sonar or HuntRecordSource.Nest)
+        {
+            IsPreRecordedPoint = false;
+            PointTriggerPercent = null;
+        }
         return true;
     }
 
@@ -77,16 +82,36 @@ public partial class HuntTrainMob
     // These annotations live in the local train and its snapshots, never in a public share code.
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
     public int? STrainOrder { get; set; }
+    [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public bool IsPreRecordedPoint { get; set; }
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public int? PointTriggerPercent { get; set; }
+
+    // Also recognize pre-1.0.0.91 point-center additions saved as 2D Scan rows without live/relay/import timestamps.
+    [JsonIgnore]
+    internal bool IsEffectivelyPreRecordedPoint =>
+        IsPreRecordedPoint ||
+        (!HuntMobMarkerPalette.IsSSMain(MobID) &&
+         Source == HuntRecordSource.Scan &&
+         WorldPosition == null &&
+         !SonarReceivedUtc.HasValue &&
+         !SonarUpdatedUtc.HasValue &&
+         !NestUpdatedUtc.HasValue &&
+         !ImportedAtUtc.HasValue);
 
     internal HuntTrainMob ForSharing()
     {
         if (SonarUpdatedUtc == null && NestUpdatedUtc == null && NestKilledUtc == null && RestoredUtc == null &&
-            !DismissedSonarKill && Source != HuntRecordSource.Nest && !STrainOrder.HasValue && !ShouldSerializeTriggerName() && !ShouldSerializeTriggerWorldID() &&
+            !DismissedSonarKill && Source != HuntRecordSource.Nest && !STrainOrder.HasValue &&
+            !IsPreRecordedPoint && !PointTriggerPercent.HasValue &&
+            !ShouldSerializeTriggerName() && !ShouldSerializeTriggerWorldID() &&
             !ShouldSerializeTriggerWorldName() && AdditionalTriggers == null) return this;
         var copy = (HuntTrainMob)MemberwiseClone();
         copy.ClearTrigger();
         copy.ClearReportTimes();
         copy.STrainOrder = null;
+        copy.IsPreRecordedPoint = false;
+        copy.PointTriggerPercent = null;
         copy.DismissedSonarKill = false;
         // Old HHT versions cannot deserialize the new local source enum value.
         if (copy.Source == HuntRecordSource.Nest) copy.Source = HuntRecordSource.Unknown;
@@ -157,6 +182,8 @@ public partial class HuntTrainMob
             NestUpdatedUtc = world.WorldID == WorldID ? NestUpdatedUtc : null,
             NestKilledUtc = world.WorldID == WorldID ? NestKilledUtc : null,
             RestoredUtc = world.WorldID == WorldID ? RestoredUtc : null,
+            IsPreRecordedPoint = IsPreRecordedPoint,
+            PointTriggerPercent = PointTriggerPercent,
         };
 }
 

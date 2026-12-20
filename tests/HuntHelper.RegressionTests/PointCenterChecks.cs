@@ -712,23 +712,23 @@ internal static class PointCenterChecks
         if (!condition) throw new InvalidOperationException(message ?? "PointCenterChecks assertion failed.");
     }
 
-    private sealed class StubPlayerState(uint worldId, string worldName) : IPlayerState
+    internal sealed class StubPlayerState(uint worldId, string worldName) : IPlayerState
     {
         public TestWorldReference CurrentWorld => new(worldId, new TestWorldRow(worldName, new TestDataCenterReference(null)));
     }
 
-    private sealed class StubClientState : IClientState
+    internal sealed class StubClientState : IClientState
     {
         public bool IsLoggedIn => true;
     }
 
-    private sealed class StubFramework : IFramework
+    internal sealed class StubFramework : IFramework
     {
         public event Action<IFramework>? Update;
         public void Step() => Update?.Invoke(this);
     }
 
-    private sealed class RecordingChatHost : IHuntPointChatHost
+    internal sealed class RecordingChatHost : IHuntPointChatHost
     {
         public HuntPointChatFlag CurrentFlag { get; set; }
         public List<(string Text, HuntPointChatFlag Flag)> Sent { get; } = [];

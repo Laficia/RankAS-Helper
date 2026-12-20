@@ -229,7 +229,16 @@ internal sealed partial class NativeTrainWindow : NativePersistentAddon
         var header = sHeader?.ContentNode ?? body;
 
         allWorldsTab = NativeUiStyle.Tab(header, "全部", () => Send(NativeTrainAction.AllWorlds));
-        allWorldsTab.TextTooltip = sRank ? "查看全部 S 怪，长按怪名可跨服调整车序" : "按服务器标签顺序查看全部已录入的怪物";
+        allWorldsTab.TextTooltip = sRank ? "查看全部 S 怪，长按怪名可跨服调整车序；右键筛选 7S / 6S / 5S / 65S / 432S / 狭缝 / 奥山 / 预录点位S" : "按服务器标签顺序查看全部已录入的怪物";
+        if (sRank)
+            unsafe
+            {
+                allWorldsTab.AddEvent(AtkEventType.MouseDown, (_, _, _, _, data) =>
+                {
+                    if (data != null && data->MouseData.ButtonId == 1 && snapshot?.SAllFilters is { Count: > 0 } filters)
+                        ShowContext(new(data->MouseData.PosX, data->MouseData.PosY), NativeTrainMenus.SAllFilter(snapshot.World, filters));
+                });
+            }
         worldTabRule = NativeUiStyle.Divider(header);
 
         if (sHeader != null)
@@ -335,9 +344,13 @@ internal sealed partial class NativeTrainWindow : NativePersistentAddon
         }
 
         const float tabHeight = 24f;
-        const float allW = 60f;
-        Place(allWorldsTab!, 0, y, allW, tabHeight);
-        NativeUiStyle.StyleTab(allWorldsTab!, snapshot!.AllWorlds);
+        var allText = snapshot!.Rank == "S" ? snapshot.AllFilterLabel : "全部";
+        var allW = snapshot.Rank == "S" ? Math.Clamp(MeasureCompactWidth(allText, 24), 60, width) : 60f;
+        allWorldsTab!.String = allText;
+        if (snapshot.Rank == "S")
+            allWorldsTab.TextTooltip = $"当前筛选：{allText}\n左键查看全部 S 怪（长按怪名可跨服调整车序）；右键筛选 7S / 6S / 5S / 65S / 432S / 狭缝 / 奥山 / 预录点位S";
+        Place(allWorldsTab, 0, y, allW, tabHeight);
+        NativeUiStyle.StyleTab(allWorldsTab, snapshot.AllWorlds);
 
         float x = allW + 3;
         for (int i = 0; i < worldTabs.Count; i++)
@@ -679,7 +692,7 @@ internal sealed partial class NativeTrainWindow : NativePersistentAddon
                     NativeUiStyle.StyleButton(item.Move, enabled: row.CanMove);
 
                     Place(item.Coordinates, actionX + 2 * rowLayout.ActionStep, actionY, rowLayout.ActionWidth, btnH);
-                    item.Coordinates.TextTooltip = coordinateHint;
+                    item.Coordinates.TextTooltip = row.UseRiftMacro ? "发送狭缝点位宏（预录点位）" : coordinateHint;
                     NativeUiStyle.StyleButton(item.Coordinates, enabled: true);
 
                     Place(item.Dead, innerWidth - 26, rowY + MathF.Floor((rowH - 22f) * 0.5f), 22, 22);

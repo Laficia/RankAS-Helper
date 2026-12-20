@@ -585,11 +585,13 @@ internal sealed partial class NarrowRiftUI
                         _afkActionStatus = alreadyInS
                             ? FocusSpotInSRank(wid, w.WorldName, 0, block.Hunt.MobId, block.Hunt.NameCn, block.Hunt.TerritoryId)
                             : AddSpotToSRank(wid, w.WorldName, 0, block.Hunt.MobId,
-                                block.Hunt.NameCn, block.Hunt.TerritoryId, block.Hunt.MapId, block.Hunt.ZoneCn, pt.X, pt.Y);
+                                block.Hunt.NameCn, block.Hunt.TerritoryId, block.Hunt.MapId, block.Hunt.ZoneCn, pt.X, pt.Y,
+                                isPreRecorded: true,
+                                triggerPercent: w.Stage == AfkSpotStage.Forced ? Math.Max(100, w.Percent) : w.Stage == AfkSpotStage.Open ? w.Percent : 0);
                     if (ImGui.IsItemHovered())
                         ImGui.SetTooltip(alreadyInS
                             ? $"S 车已收录该服 {block.Hunt.NameCn}；点击直接打开 S 车并定位该条记录"
-                            : "将该挂机点位直接加入 S 车（效果等同于游戏内抓取到正常出现的 S 怪）");
+                            : "将该挂机点位预录加入 S 车（同服跟随已有顺序，否则按触发概率降序排列）");
 
                     ImGui.PopID();
                 }

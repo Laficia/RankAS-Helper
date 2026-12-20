@@ -95,6 +95,30 @@ public class TrainManager : IDisposable
     public TrainSnapshotStore Snapshots { get; }
     public string? ActionError { get; private set; }
     public long RecordsRevision { get; private set; }
+    private long _preRecordedCacheRev = -1;
+    private bool _hasPreRecordedLiving;
+    internal bool HasPreRecordedLiving
+    {
+        get
+        {
+            if (_defaultARankMapOrder) return false;
+            if (_preRecordedCacheRev == RecordsRevision) return _hasPreRecordedLiving;
+            _preRecordedCacheRev = RecordsRevision;
+            _hasPreRecordedLiving = false;
+            foreach (var list in _trainsByWorld.Values)
+            {
+                for (var i = 0; i < list.Count; i++)
+                {
+                    if (!list[i].Dead && list[i].IsEffectivelyPreRecordedPoint)
+                    {
+                        _hasPreRecordedLiving = true;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
 
     public TrainList<HuntTrainMob> HuntTrain => GetOrCreateTrain(SelectedWorldId);
     public IReadOnlyList<HuntTrainMob> ImportedTrain => _importedTrain;
@@ -317,6 +341,7 @@ public class TrainManager : IDisposable
             return;
         }
         var revived = existing.Dead;
+        var wasPreRecorded = existing.IsEffectivelyPreRecordedPoint;
         if (revived)
         {
             existing.ClearTrigger();
@@ -325,11 +350,14 @@ public class TrainManager : IDisposable
         existing.Dead = false;
         existing.LastSeenUTC = DateTime.UtcNow;
         existing.Source = HuntRecordSource.Scan;
+        existing.IsPreRecordedPoint = false;
+        existing.PointTriggerPercent = null;
         existing.LastObservedUtc = existing.LastSeenUTC;
         existing.RecordedAtUtc ??= existing.LastSeenUTC;
         existing.WorldPosition = mob.Position;
         existing.Position = MapHelpers.ConvertToMapCoordinate(mob.Position, zoneMapCoordSize);
-        if (revived || DateTime.UtcNow - _lastSaveUtc >= TimeSpan.FromSeconds(30)) SaveHuntTrainRecord();
+        if (revived || wasPreRecorded) RecordsRevision++;
+        if (revived || wasPreRecorded || DateTime.UtcNow - _lastSaveUtc >= TimeSpan.FromSeconds(30)) SaveHuntTrainRecord();
     }
 
     private HuntTrainMob? FindLivePatrolRecord(uint worldId, uint mobId, uint territoryId, uint mapId, uint instance)
@@ -410,6 +438,12 @@ public class TrainManager : IDisposable
                     existing.DismissedSonarKill = false;
                     existing.ClearTrigger();
                     existing.ClearReportTimes();
+                    existing.IsPreRecordedPoint = mob.IsPreRecordedPoint;
+                    existing.PointTriggerPercent = mob.IsPreRecordedPoint ? mob.PointTriggerPercent : null;
+                }
+                else if (existing.IsPreRecordedPoint && mob.IsPreRecordedPoint)
+                {
+                    existing.PointTriggerPercent = mob.PointTriggerPercent;
                 }
                 existing.Position = mob.Position;
                 existing.WorldPosition = null;
@@ -427,8 +461,28 @@ public class TrainManager : IDisposable
         mob.LastObservedUtc = nowUtc;
         mob.RecordedAtUtc = nowUtc;
 
-        var existingOrder = !_defaultARankMapOrder && _trainsByWorld.Values.Any(t => t.Any(m => m.STrainOrder.HasValue))
-            ? GetAllTrainRecords() : null;
+        var route = !_defaultARankMapOrder ? GetAllTrainRecords() : null;
+        var hasOrder = route != null && route.Exists(m => m.STrainOrder.HasValue);
+        var hasSameWorld = route != null && route.Exists(m => m.WorldID == mob.WorldID);
+        var insertAt = -1;
+        if (route != null)
+        {
+            if (hasSameWorld)
+            {
+                if (hasOrder) insertAt = route.FindLastIndex(m => m.WorldID == mob.WorldID) + 1;
+            }
+            else if (mob.IsPreRecordedPoint && mob.PointTriggerPercent is { } prob)
+            {
+                insertAt = FindPreRecordedInsertIndex(route, prob);
+                // Freeze the route once a pre-recorded point is inserted so WorldID ordering never flips it ahead of live stops.
+                hasOrder = true;
+            }
+            else if (hasOrder)
+            {
+                insertAt = route.Count;
+            }
+        }
+        var existingOrder = hasOrder ? route : null;
         var affectedWorlds = existingOrder != null
             ? existingOrder.Select(m => m.WorldID).Append(mob.WorldID).Distinct().ToList()
             : new List<uint> { mob.WorldID };
@@ -445,13 +499,26 @@ public class TrainManager : IDisposable
             InsertRecordedMob(GetOrCreateTrain(mob.WorldID), placed);
             if (existingOrder != null)
             {
-                var last = existingOrder.FindLastIndex(m => m.WorldID == mob.WorldID);
-                existingOrder.Insert(last < 0 ? existingOrder.Count : last + 1, placed);
+                var pos = insertAt >= 0 && insertAt <= existingOrder.Count ? insertAt : existingOrder.Count;
+                existingOrder.Insert(pos, placed);
                 for (var i = 0; i < existingOrder.Count; i++)
                     existingOrder[i].STrainOrder = i;
             }
         });
         return added ? RelayRecordResult.Added : RelayRecordResult.Ignored;
+    }
+
+    // Place unanchored pre-recorded point hunts in descending probability order without moving live or same-world rows.
+    internal static int FindPreRecordedInsertIndex(IReadOnlyList<HuntTrainMob> route, int triggerPercent)
+    {
+        for (var i = 0; i < route.Count; i++)
+        {
+            var item = route[i];
+            if (!item.IsPreRecordedPoint || !item.PointTriggerPercent.HasValue) continue;
+            if (i > 0 && route[i - 1].WorldID == item.WorldID) continue;
+            if (item.PointTriggerPercent.Value < triggerPercent) return i;
+        }
+        return route.Count;
     }
 
     // A snapshot only fills missing slots. Do not move a manually ordered stop, overwrite a local
@@ -487,7 +554,11 @@ public class TrainManager : IDisposable
         if (additions.Count == 0)
         {
             // Refreshing a timestamp must not displace an undo point for a manual action.
-            if (refreshed && !SaveHuntTrainRecord()) { ActionError = PersistenceError; return -1; }
+            if (refreshed)
+            {
+                RecordsRevision++;
+                if (!SaveHuntTrainRecord()) { ActionError = PersistenceError; return -1; }
+            }
             return 0;
         }
         var existingOrder = !_defaultARankMapOrder && _trainsByWorld.Values.Any(t => t.Any(m => m.STrainOrder.HasValue))
@@ -541,13 +612,62 @@ public class TrainManager : IDisposable
         }
         if (!revivedFromStaleDeath && (!existing.WorldPosition.HasValue || System.Numerics.Vector2.DistanceSquared(existing.Position, mob.Position) > .2f * .2f))
         { existing.Position = mob.Position; existing.WorldPosition = null; existing.Source = HuntRecordSource.Sonar; }
+        existing.IsPreRecordedPoint = false;
+        existing.PointTriggerPercent = null;
         if (!existing.SonarReceivedUtc.HasValue || mob.SonarReceivedUtc > existing.SonarReceivedUtc)
             existing.SonarReceivedUtc = mob.SonarReceivedUtc;
         if (existing.Source == HuntRecordSource.Unknown) existing.Source = HuntRecordSource.Sonar;
         if (mob.LastSeenUTC > existing.LastSeenUTC) existing.LastSeenUTC = mob.LastSeenUTC;
         // A recent map-only announcement cannot revive a dead record or fabricate a height.
+        RecordsRevision++;
         SaveHuntTrainRecord();
         return RelayRecordResult.Updated;
+    }
+
+    // Promotes an already-queued living pre-recorded point to a live S when seen directly in game, even if recording is off.
+    internal bool PromoteExistingPreRecordedScan(IBattleNpc mob, uint territoryId, uint instance, float zoneMapCoordSize)
+    {
+        if (_defaultARankMapOrder || !HasPreRecordedLiving) return false;
+        var world = GetCurrentWorld();
+        if (world.WorldID == 0) return false;
+        var existing = GetTrainRecords(world.WorldID).FirstOrDefault(m =>
+            !m.Dead && m.IsEffectivelyPreRecordedPoint && IsSameSpawn(m, mob.NameId, territoryId, instance, world.WorldID));
+        if (existing == null) return false;
+        existing.LastSeenUTC = DateTime.UtcNow;
+        existing.LastObservedUtc = existing.LastSeenUTC;
+        existing.RecordedAtUtc ??= existing.LastSeenUTC;
+        existing.Source = HuntRecordSource.Scan;
+        existing.IsPreRecordedPoint = false;
+        existing.PointTriggerPercent = null;
+        existing.WorldPosition = mob.Position;
+        existing.Position = MapHelpers.ConvertToMapCoordinate(mob.Position, zoneMapCoordSize);
+        RecordsRevision++;
+        SaveHuntTrainRecord();
+        return true;
+    }
+
+    // Promotes an already-queued living pre-recorded point to a live S on a Sonar announcement, even if recording is off.
+    internal bool PromoteExistingPreRecordedRelay(HuntTrainMob mob)
+    {
+        if (_defaultARankMapOrder || !HasPreRecordedLiving || !mob.HasWorldMetadata ||
+            mob.WorldID == 0 || mob.TerritoryID == 0 || mob.MapID == 0 || !_acceptRecord(mob) ||
+            !float.IsFinite(mob.Position.X) || !float.IsFinite(mob.Position.Y))
+            return false;
+        var existing = GetTrainRecords(mob.WorldID).FirstOrDefault(m =>
+            !m.Dead && m.IsEffectivelyPreRecordedPoint && m.IsSameAs(mob.MobID, mob.Instance, mob.WorldID) && m.TerritoryID == mob.TerritoryID);
+        if (existing == null) return false;
+        existing.Position = mob.Position;
+        existing.WorldPosition = null;
+        existing.Source = HuntRecordSource.Sonar;
+        existing.IsPreRecordedPoint = false;
+        existing.PointTriggerPercent = null;
+        var received = mob.SonarReceivedUtc ?? mob.LastSeenUTC;
+        if (!existing.SonarReceivedUtc.HasValue || received > existing.SonarReceivedUtc)
+            existing.SonarReceivedUtc = received;
+        if (mob.LastSeenUTC > existing.LastSeenUTC) existing.LastSeenUTC = mob.LastSeenUTC;
+        RecordsRevision++;
+        SaveHuntTrainRecord();
+        return true;
     }
 
     // An opening sync is one undoable operation, including when it covers several worlds.
@@ -648,15 +768,19 @@ public class TrainManager : IDisposable
     {
         if (existing.Dead && existing.HasConfirmedKill && DateTime.UtcNow - existing.LatestKillUtc!.Value < TimeSpan.FromMinutes(30))
             return;
+        var wasPreRecorded = existing.IsEffectivelyPreRecordedPoint;
         existing.LastSeenUTC = DateTime.UtcNow;
         existing.Source = HuntRecordSource.Scan;
+        existing.IsPreRecordedPoint = false;
+        existing.PointTriggerPercent = null;
         existing.LastObservedUtc = existing.LastSeenUTC;
         existing.RecordedAtUtc ??= existing.LastSeenUTC;
         existing.WorldPosition = mob.Position;
         if (zoneMapCoordSize.HasValue)
             existing.Position = MapHelpers.ConvertToMapCoordinate(mob.Position, zoneMapCoordSize.Value);
+        if (wasPreRecorded) RecordsRevision++;
         // Scans run every frame; persist updates periodically instead of writing every frame.
-        if (DateTime.UtcNow - _lastSaveUtc >= TimeSpan.FromSeconds(30)) SaveHuntTrainRecord();
+        if (wasPreRecorded || DateTime.UtcNow - _lastSaveUtc >= TimeSpan.FromSeconds(30)) SaveHuntTrainRecord();
     }
 
     public void SendTrainFlag(int index, bool openMap, bool showInChat, ushort textColor = 24, ushort flagColour = 559, ushort countColour = 502) =>

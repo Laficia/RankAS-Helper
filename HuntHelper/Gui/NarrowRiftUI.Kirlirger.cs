@@ -455,11 +455,13 @@ internal sealed partial class NarrowRiftUI
                             ? FocusSpotInSRank(wid, w.WorldName, 0, KirlirgerClient.MobId, KirlirgerClient.HuntNameCn, KirlirgerClient.TerritoryId)
                             : AddSpotToSRank(wid, w.WorldName, 0, KirlirgerClient.MobId,
                                 KirlirgerClient.HuntNameCn, KirlirgerClient.TerritoryId, KirlirgerClient.MapId,
-                                KirlirgerClient.ZoneNameCn, pt.X, pt.Y);
+                                KirlirgerClient.ZoneNameCn, pt.X, pt.Y,
+                                isPreRecorded: true,
+                                triggerPercent: w.Stage == KirlirgerWorldStage.Forced ? Math.Max(100, w.WindowPercent) : w.Stage == KirlirgerWorldStage.Open ? w.WindowPercent : 0);
                     if (ImGui.IsItemHovered())
                         ImGui.SetTooltip(alreadyInS
                             ? "S 车已收录该服奇里格；点击直接打开 S 车并定位该条记录"
-                            : "将该奥山点位直接加入 S 车（效果等同于游戏内抓取到正常出现的 S 怪）");
+                            : "将该奥山点位预录加入 S 车（同服跟随已有顺序，否则按触发概率降序排列）");
 
                     ImGui.PopID();
                 }

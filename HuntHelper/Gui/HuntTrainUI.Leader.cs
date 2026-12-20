@@ -112,6 +112,11 @@ public partial class HuntTrainUI
                 _macros.SendNextS(_leader, request.Key, next);
                 _leader.Notify(_macros.Busy ? "" : _macros.Status, now);
                 break;
+            case NativeTrainAction.LeaderCoords when _leader.Current is { Dead: false } currentStop:
+                if (_macros == null || _macros.Busy) { _leader.Notify("请等待当前宏结束", now); break; }
+                _macros.SendCurrentS(_leader, request.Key, currentStop);
+                _leader.Notify(_macros.Busy ? "" : _macros.Status, now);
+                break;
             case NativeTrainAction.LeaderCall when _leader.Current is { Dead: false } stop:
                 if (_macros == null || _macros.Busy) { _leader.Notify("请等待当前宏结束", now); break; }
                 var shout = _leader.CurrentShout();

@@ -37,7 +37,17 @@ public sealed class HuntPointMacroManager : IDisposable
     internal Func<HuntTrainMob, bool>? IsCurrentTarget { private get; set; }
     internal HuntPointMacroSettings Settings => _config.PointMacros;
     internal (string Template, uint World, bool Filter, int Revision) SPreviewKey =>
-        (Settings.S, _player.IsLoaded ? _player.CurrentWorld.RowId : 0, Settings.SeparateFilteredHuntNames, Settings.ShoutRevision);
+        (Settings.S + "\n" + _config.RiftMacro, _player.IsLoaded ? _player.CurrentWorld.RowId : 0, Settings.SeparateFilteredHuntNames, Settings.ShoutRevision);
+
+    internal static bool UsesRiftPointMacro(HuntTrainMob? mob, string rank) =>
+        rank == "S" && mob is { MobID: NarrowRiftBucketClient.MobId } && mob.IsEffectivelyPreRecordedPoint;
+
+    private string ResolveTemplate(HuntTrainMob? mob, string rank)
+    {
+        if (UsesRiftPointMacro(mob, rank))
+            return string.IsNullOrWhiteSpace(_config.RiftMacro) ? HuntPointMacroSettings.DefaultRiftMacro : _config.RiftMacro;
+        return rank == "S" ? _config.PointMacros.S : _config.PointMacros.A;
+    }
 
     internal string DisplayName(string name) => _config.PointMacros.SeparateFilteredHuntNames
         ? FormatName?.Invoke(name) ?? name : name;
@@ -58,31 +68,44 @@ public sealed class HuntPointMacroManager : IDisposable
         return HuntPointChatDelivery.Build(lines);
     }
 
-    internal string PreviewNextS(HuntTrainMob next)
+    internal string PreviewNextS(HuntTrainMob next) => PreviewS(next);
+
+    internal string PreviewS(HuntTrainMob target)
     {
         if (!_client.IsLoggedIn || !_player.IsLoaded) return "请先登录并等待角色加载";
         try
         {
-            var lines = Prepare(_config.PointMacros.S, next, "S");
+            var lines = Prepare(ResolveTemplate(target, "S"), target, "S");
             var text = string.Join("\n", lines.Where(l => !l.IsWaitOnly).Select(l => l.Text));
             if (text.Length == 0) return "预设仅包含等待指令";
             if (!lines.Any(l => l.UsesFlag)) return text;
-            var map = DisplayName(next.MapName);
-            var instance = next.Instance == 0 ? "" : $" {next.Instance}线";
-            return text + FormattableString.Invariant($"\n<flag>  {map}{instance} ({next.Position.X:0.0}, {next.Position.Y:0.0})");
+            var map = DisplayName(target.MapName);
+            var instance = target.Instance == 0 ? "" : $" {target.Instance}线";
+            return text + FormattableString.Invariant($"\n<flag>  {map}{instance} ({target.Position.X:0.0}, {target.Position.Y:0.0})");
         }
         catch (ArgumentException ex) { return ex.Message; }
     }
 
     public void Send(HuntTrainMob mob, string rank)
-        => SendTemplate(rank == "S" ? _config.PointMacros.S : _config.PointMacros.A, mob, rank);
+        => SendTemplate(ResolveTemplate(mob, rank), mob, rank);
+
+    internal void SendCurrentS(STrainLeader leader, string key, HuntTrainMob current)
+    {
+        var position = current.Position;
+        SendTemplate(ResolveTemplate(current, "S"), current, "S", () =>
+        {
+            if (!leader.StillCurrent(key, current) || current.Position != position)
+                throw new InvalidOperationException("当前站或点位已变更，已取消坐标宏");
+            return true;
+        });
+    }
 
     internal void SendNextS(STrainLeader leader, string key, HuntTrainMob next)
     {
         // Keep the selected S preset and flag together. A Sonar update can arrive while the
         // click is pending, or between the lines of a user-defined macro.
         var position = next.Position;
-        SendTemplate(_config.PointMacros.S, next, "S", () =>
+        SendTemplate(ResolveTemplate(next, "S"), next, "S", () =>
         {
             if (!leader.StillNext(key, next) || next.Position != position)
                 throw new InvalidOperationException("车序或点位已变更，已取消下一站坐标宏");

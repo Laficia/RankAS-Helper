@@ -114,7 +114,13 @@ public sealed partial class SonarChatRecorder : IDisposable
                 return;
             }
             var manager = isSRank ? _s : _a;
-            if (!CanCapture(rank)) return;
+            if (!CanCapture(rank))
+            {
+                if (isSRank && !StaleSReport(relay.Mob.WorldID, relay.Mob.MobID, relay.Mob.TerritoryID, relay.Mob.Instance, relay.Mob.LastSeenUTC) &&
+                    _s.PromoteExistingPreRecordedRelay(relay.Mob))
+                    Report(rank, $"已转正 {relay.Mob.Name}（{relay.Mob.WorldName}，{(relay.Mob.Instance == 0 ? "未指定分线" : $"{relay.Mob.Instance}线")}）");
+                return;
+            }
             if (rank == "A" && !_a.AllowsRecording(relay.Mob.WorldID, relay.Mob.MobID, relay.Mob.TerritoryID)) return;
             if (rank == "A" && !_a.ManualARecording && AcceptPatrolA != null)
             {

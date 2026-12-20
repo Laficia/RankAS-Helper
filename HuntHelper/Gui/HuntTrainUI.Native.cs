@@ -40,7 +40,7 @@ public partial class HuntTrainUI
         var world = DisplayWorldId;
         // Optional placeholders only fill missing hunts in expansions with real records.
         _versions.ShowEmptyRosters = false;
-        var groups = _versions.Groups(_mobList);
+        var groups = CurrentGroups();
         var orderChanged = false;
         if (!_settings.NativeVersionOrderInitialized)
         {
@@ -83,7 +83,8 @@ public partial class HuntTrainUI
                 displayName, false, mob.Dead, index == _selectedIndex, teleportProblem.Length == 0, reason.Length == 0,
                 reason, tooltip.Text,
                 TeleportTooltip(mob, teleportProblem), mob.WorldID, mob.WorldName,
-                IsLeaderCurrent(mob), TriggerLabel(mob), _automation.IsTravelTarget(mob), tooltip.Origin, tooltip.Update);
+                IsLeaderCurrent(mob), TriggerLabel(mob), _automation.IsTravelTarget(mob), tooltip.Origin, tooltip.Update,
+                _isS && HuntHelper.Managers.HuntPointMacroManager.UsesRiftPointMacro(mob, "S"));
         }).ToList();
         if (!AllWorldsSelected && rows.Count > 0 && _settings.HuntTrainShowMissingRoster && version is >= 2)
         {
@@ -95,18 +96,28 @@ public partial class HuntTrainUI
         var status = new[] { _relayStatus?.Invoke(), _macros?.Status, _navigation.LastMessage, _automation.CrystalTravelStatus, _trainActionMessage, _trainManager.ActionError }
             .LastOrDefault(message => !string.IsNullOrWhiteSpace(message)) ?? "";
         var queueEst = _isS && nativeVisible ? ReadCurrentQueueEstimate() : WorldTravelQueueEstimate.Empty;
+        var allFilterLabel = _isS && _allSFilter != STrainAllFilter.All ? STrainAllFilterHelper.ChipLabel(_allSFilter) : "全部";
+        IReadOnlyList<NativeTrainTab>? sAllFilters = null;
+        if (_isS && nativeVisible)
+        {
+            var allMobs = _trainManager.GetAllTrainRecords(_settings.HuntTrainWorldTabOrder);
+            sAllFilters = STrainAllFilterHelper.AllValues
+                .Select(f => new NativeTrainTab((uint)f, $"{STrainAllFilterHelper.Label(f)} ({STrainAllFilterHelper.CountMatches(allMobs, _versions.VersionOf, f)})", _allSFilter == f))
+                .ToArray();
+        }
         return new(nativeVisible, _rankLabel, world, current.WorldName, NearbyPlayersText, _trainManager.CanRecord,
             _patrolActive(), _navigation.OwnsMovement, status,
             worldOrder.Select(id => worlds.First(w => w.WorldID == id)).Select(w => new NativeTrainTab(w.WorldID, $"{w.WorldName} ({w.Count})", w.WorldID == world)).ToArray(),
             versionOrder.Select(id => groups.First(g => VersionKey(g.Version) == id)).Select(g => new NativeTrainTab(VersionKey(g.Version), g.DisplayLabel, g.Version == version)).ToArray(), rows,
             _nativeClearRecords == null ? null : new NativeClearSnapshot(_nativeClearToken, _rankLabel, _nativeClearLabel,
                 _nativeClearRecords.Count, _nativeClearRecords.Select(m => m.WorldID).Distinct().Count(), _nativeClearAll), AllWorldsSelected, leader, _trainManager.RecordingSuppressed, _trainManager.RecordingSummary,
-            queueEst.Available ? queueEst.ChipText : string.Empty);
+            queueEst.Available ? queueEst.ChipText : string.Empty, allFilterLabel, sAllFilters);
     }
 
     internal void NativeDispatch(NativeTrainRequest request)
     {
-        if (request.Action is >= NativeTrainAction.LeaderToggle and <= NativeTrainAction.LeaderUndo)
+        if (request.Action is >= NativeTrainAction.LeaderToggle and <= NativeTrainAction.LeaderUndo ||
+            request.Action == NativeTrainAction.LeaderCoords)
         {
             DispatchLeader(request);
             return;
@@ -120,6 +131,12 @@ public partial class HuntTrainUI
         }
         if (request.Action == NativeTrainAction.World) { SelectDisplayedWorld(request.World); return; }
         if (request.Action == NativeTrainAction.AllWorlds) { SelectAllWorlds(); return; }
+        if (request.Action == NativeTrainAction.AllFilter)
+        {
+            if (_isS && uint.TryParse(request.Key, out var filterId) && Enum.IsDefined(typeof(STrainAllFilter), (int)filterId))
+                SelectAllSFilter((STrainAllFilter)(int)filterId);
+            return;
+        }
         if (request.Action == NativeTrainAction.Finder) { _toggleFinder(); return; }
         // Recording belongs to the train, even if the displayed tab changed since the native snapshot.
         if (request.Action == NativeTrainAction.Recording) { ToggleRecording(request.Value); return; }
@@ -197,7 +214,7 @@ public partial class HuntTrainUI
             case NativeTrainAction.ClearVersion:
                 if (uint.TryParse(request.Key, out var clearVersion))
                 {
-                    var group = _versions.Groups(_mobList).Find(g => (g.Version.HasValue ? (uint)g.Version.Value : uint.MaxValue) == clearVersion);
+                    var group = CurrentGroups().Find(g => (g.Version.HasValue ? (uint)g.Version.Value : uint.MaxValue) == clearVersion);
                     if (group.Count > 0) ClearVersionTab(group.Version);
                 }
                 break;

@@ -54,21 +54,24 @@ internal sealed class NativeLeaderPress
 
 // Keep both action groups on one row. Native fonts use 13 px Chinese glyphs.
 // Tighten button insets and gutters before shortening any labels.
-internal readonly record struct NativeLeaderButtons(float Width, string Clock, string Copy, string Next,
+internal readonly record struct NativeLeaderButtons(float Width, string Clock, string Coords, string Copy, string Next,
     string Advance, float Padding, float Gap, float Inset, float ClockTextWidth)
 {
     internal float ClockWidth => ClockTextWidth + Inset;
     internal float ReportWidth => 26 + Inset;
+    internal float CoordsWidth => Coords.Length * 13 + Inset;
     internal float CopyWidth => Copy.Length * 13 + Inset;
     internal float NextWidth => Next.Length * 13 + Inset;
     internal float AdvanceWidth => Advance.Length * 13 + Inset;
     internal float ReportX => Padding + ClockWidth + Gap;
+    internal float CoordsX => ReportX + ReportWidth + Gap;
     internal float AdvanceX => Width - Padding - AdvanceWidth;
     internal float NextX => AdvanceX - Gap - NextWidth;
     internal float CopyX => NextX - Gap - CopyWidth;
 
     internal static NativeLeaderButtons Arrange(float width, string clock)
     {
+        var coords = "当前坐标";
         var copy = "复制车序";
         var next = "下一站";
         var advance = "击杀并推进";
@@ -79,9 +82,9 @@ internal readonly record struct NativeLeaderButtons(float Width, string Clock, s
             return pixels;
         }
         int time = MeasureClock(clock);
-        int TextWidth() => time + (2 + copy.Length + next.Length + advance.Length) * 13;
-        // Five button insets, two outer margins and four gaps.
-        var budget = width - 5 * 18 - 6 * 2;
+        int TextWidth() => time + (2 + coords.Length + copy.Length + next.Length + advance.Length) * 13;
+        // Six button insets (min 14px), two outer margins and five gaps.
+        var budget = width - 6 * 14 - 5 * 2 - 4;
         if (TextWidth() > budget)
         {
             var colon = clock.IndexOf(':');
@@ -90,15 +93,17 @@ internal readonly record struct NativeLeaderButtons(float Width, string Clock, s
                 : "开怪时间";
             time = MeasureClock(clock);
         }
+        if (TextWidth() > budget) coords = "坐标";
         if (TextWidth() > budget) copy = "车序";
         if (TextWidth() > budget) next = "下站";
         if (TextWidth() > budget) advance = "推进";
         if (TextWidth() > budget) time = MeasureClock(clock = "时间");
         var space = width - TextWidth();
-        var gap = Math.Clamp(MathF.Floor((space - 90) / 6), 2, 4);
-        var padding = Math.Clamp(MathF.Floor((space - 90 - gap * 4) / 2), 2, 6);
-        var inset = MathF.Min(22, MathF.Floor((space - padding * 2 - gap * 4) / 5));
-        return new(width, clock, copy, next, advance, padding, gap, inset, time);
+        var minInset = width >= 260 ? 14f : 8f;
+        var gap = Math.Clamp(MathF.Floor((space - 6 * minInset) / 7), 2, 4);
+        var padding = Math.Clamp(MathF.Floor((space - 6 * minInset - gap * 5) / 2), 2, 6);
+        var inset = MathF.Min(22, MathF.Floor((space - padding * 2 - gap * 5) / 6));
+        return new(width, clock, coords, copy, next, advance, padding, gap, inset, time);
     }
 }
 
@@ -225,6 +230,8 @@ internal static class NativeTrainMenus
         items.Add(new("删除记录", new(NativeTrainAction.RemoveRow, world, key)));
         return items;
     }
+    internal static IReadOnlyList<NativeMenuChoice> SAllFilter(uint world, IReadOnlyList<NativeTrainTab> filters) =>
+        filters.Select(f => new NativeMenuChoice((f.Selected ? "✓ " : "") + f.Text, new(NativeTrainAction.AllFilter, world, f.Id.ToString()))).ToArray();
     internal static IReadOnlyList<NativeMenuChoice> Map(uint world, string key) => [
         new("打开地图", new(NativeTrainAction.Map, world, key)),
         new("发送坐标", new(NativeTrainAction.Coordinates, world, key)),

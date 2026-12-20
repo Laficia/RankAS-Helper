@@ -20,6 +20,7 @@ internal sealed class STrainLeader(TrainManager manager, HuntTrainSettings setti
     private readonly Dictionary<HuntTrainMob, Schedule> times = new();
     internal Func<HuntTrainMob, (bool CanThank, string Preview)>? ThanksState { get; set; }
     private (string Template, uint World, bool Filter, int Revision) lastMacro;
+    private bool lastCurrentPreRecorded, lastNextPreRecorded;
     private List<HuntTrainMob> rows = new();
     private uint[] worldOrder = [];
     private long revision = -1, generation;
@@ -108,11 +109,16 @@ internal sealed class STrainLeader(TrainManager manager, HuntTrainSettings setti
         var canReport = canSend && current is { Dead: false };
         var macro = macros?.SPreviewKey ?? default;
         var thanks = current is { TriggerWorldID: > 0 } && ThanksState != null ? ThanksState(current) : (CanThank: false, Preview: "");
+        var currentPreRecorded = current?.IsEffectivelyPreRecordedPoint == true;
+        var nextPreRecorded = next?.IsEffectivelyPreRecordedPoint == true;
         if (cached != null && lastSecond == second && lastRemaining == remaining && lastMacro == macro &&
+            lastCurrentPreRecorded == currentPreRecorded && lastNextPreRecorded == nextPreRecorded &&
             cached.CanReport == canReport && cached.CanThank == (canSend && thanks.CanThank) &&
             cached.ThanksPreview == thanks.Preview)
             return cached;
         lastMacro = macro;
+        lastCurrentPreRecorded = currentPreRecorded;
+        lastNextPreRecorded = nextPreRecorded;
         lastSecond = second;
         lastRemaining = remaining;
         var clock = "设置开怪时间";
@@ -135,7 +141,8 @@ internal sealed class STrainLeader(TrainManager manager, HuntTrainSettings setti
             clock, count, progress, undo != null, now < clearAt ? feedback : "", canReport,
             canSend && next != null, current?.TriggerLabel ?? "", next?.TriggerLabel ?? "", BuildRoute(), time?.Countdown == true,
             canSend && thanks.CanThank, current == null ? "" : Report(), next == null ? "" : macros?.PreviewNextS(next) ?? "",
-            thanks.Preview, current == null ? "" : CurrentShout(), currentStation, totalStations, dead);
+            thanks.Preview, current == null ? "" : CurrentShout(), currentStation, totalStations, dead,
+            current is { Dead: false } ? macros?.PreviewS(current) ?? "" : "");
     }
 
     internal void Notify(string message, DateTimeOffset now)
@@ -263,6 +270,9 @@ internal sealed class STrainLeader(TrainManager manager, HuntTrainSettings setti
             : HuntSTrainTemplates.RenderReport(macros?.Settings, null);
         return macros?.FormatTarget(line, current!) ?? line;
     }
+
+    internal bool StillCurrent(string expected, HuntTrainMob target) =>
+        Matches(expected) && current == target && !target.Dead;
 
     internal bool StillNext(string expected, HuntTrainMob target) =>
         Matches(expected) && next == target && !target.Dead;
