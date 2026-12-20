@@ -1132,7 +1132,7 @@ public class TrainManager : IDisposable
 
                 var directory = Path.GetDirectoryName(Path.GetFullPath(_huntTrainFilePath));
                 if (directory != null) Directory.CreateDirectory(directory);
-                using (var writer = new StreamWriter(tempPath, false, System.Text.Encoding.UTF8))
+                using (var writer = new StreamWriter(tempPath, false, new System.Text.UTF8Encoding(false)))
                 using (var jsonWriter = new JsonTextWriter(writer) { Formatting = Formatting.Indented })
                 {
                     JsonSerializer.CreateDefault().Serialize(jsonWriter, allRecords);

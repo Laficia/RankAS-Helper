@@ -615,12 +615,22 @@ namespace HuntHelper.Gui
                     ImGui.SameLine(0, 6f * scale);
                     if (new TrainTheme(TrainButtonTone.Row).Button(testLabel, new Vector2(testW, 0)))
                     {
-                        var tempTTS = new SpeechSynthesizer();
-                        if (!string.IsNullOrWhiteSpace(_huntManager.TTSName))
-                            tempTTS.SelectVoice(_huntManager.TTSName);
-                        tempTTS.Volume = _huntManager.TTSVolume;
-                        tempTTS.SpeakCompleted += (_, _) => tempTTS.Dispose();
-                        tempTTS.SpeakAsync($"{tts.Voice.Name}");
+                        try
+                        {
+                            var tempTTS = new SpeechSynthesizer();
+                            if (!string.IsNullOrWhiteSpace(_huntManager.TTSName))
+                            {
+                                try { tempTTS.SelectVoice(_huntManager.TTSName); }
+                                catch (ArgumentException) { _huntManager.TTSName = _ttsVoiceName = tempTTS.Voice.Name; }
+                            }
+                            tempTTS.Volume = Math.Clamp(_huntManager.TTSVolume, 0, 100);
+                            tempTTS.SpeakCompleted += (_, _) => tempTTS.Dispose();
+                            tempTTS.SpeakAsync($"{tempTTS.Voice.Name}");
+                        }
+                        catch (Exception ex)
+                        {
+                            PluginLog.Warning(ex, "Could not preview TTS voice");
+                        }
                     }
                 }
 

@@ -403,16 +403,26 @@ public class HuntManager : IDisposable
         if (tts == null) return;
 
         //changed to creating a new tts each time because SpeakAsync just queues up to play...
-        var speaker = new SpeechSynthesizer();
-        if (!string.IsNullOrWhiteSpace(TTSName))
-            speaker.SelectVoice(TTSName);
-        speaker.Volume = TTSVolume;
-        speaker.SpeakCompleted += (_, _) =>
+        try
         {
-            speaker.Dispose();
-            PluginLog.Verbose($"Finished message: {message} - tts disposed");
-        };
-        speaker.SpeakAsync(message);
+            var speaker = new SpeechSynthesizer();
+            if (!string.IsNullOrWhiteSpace(TTSName))
+            {
+                try { speaker.SelectVoice(TTSName); }
+                catch (ArgumentException) { TTSName = speaker.Voice.Name; }
+            }
+            speaker.Volume = Math.Clamp(TTSVolume, 0, 100);
+            speaker.SpeakCompleted += (_, _) =>
+            {
+                speaker.Dispose();
+                PluginLog.Verbose($"Finished message: {message} - tts disposed");
+            };
+            speaker.SpeakAsync(message);
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Warning(ex, "Could not play hunt TTS notification");
+        }
     }
 
     private string FormatMessageFlags(string msg, IBattleNpc mob)

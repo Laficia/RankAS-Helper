@@ -624,8 +624,7 @@ namespace HuntHelper
             }
             catch (Exception e)
             {
-                PluginLog.Error(e.Message);
-                if (e.StackTrace != null) PluginLog.Error(e.StackTrace);
+                PluginLog.Error(e, "DrawUI failed");
                 MapUi.MapVisible = false;
                 if (!native) HuntTrainUI.HuntTrainWindowVisible = false;
                 CounterUI.WindowVisible = false;

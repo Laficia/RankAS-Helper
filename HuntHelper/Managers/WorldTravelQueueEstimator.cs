@@ -1,13 +1,17 @@
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using HuntHelper.Utilities;
 using System;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace HuntHelper.Managers;
 
 /// <summary>
 /// Samples AgentWorldTravel and NearbyPlayerCounter on the game thread and feeds WorldTravelQueueModel.
+/// Resolves AgentWorldTravel fields dynamically at runtime so older/newer FFXIVClientStructs versions
+/// never throw a JIT MissingFieldException on DrawUI.
 /// </summary>
 internal sealed class WorldTravelQueueEstimator
 {
@@ -24,6 +28,9 @@ internal sealed class WorldTravelQueueEstimator
     private uint _cachedTargetWorldId;
     private uint _cachedCurrentWorldId;
     private int _cachedNearbyCount = -1;
+    private bool _pollErrorLogged;
+
+    private static readonly AgentWorldTravelAccessor AgentAccessor = new();
 
     internal WorldTravelQueueEstimator(
         IClientState client,
@@ -98,40 +105,188 @@ internal sealed class WorldTravelQueueEstimator
     private void PollLive(long nowMs, int nextIntervalMs)
     {
         _nextPollMs = nowMs + nextIntervalMs;
-        var currentWorldId = _player.CurrentWorld.RowId;
-        var currentWorldName = _player.CurrentWorld.ValueNullable?.Name.ToString() ?? string.Empty;
-        _cachedLive = ReadAgentWorldTravel();
-        if (_model.UpdateLiveState(_cachedLive, currentWorldId, currentWorldName, _nearby.LastCount, nowMs, DateTime.UtcNow, out _))
-        {
-            try { _config.Save(); }
-            catch (Exception ex) { PluginLog.Warning(ex, "Unable to save world travel queue calibration sample"); }
-        }
-        // Invalidate cached estimate so next Read reflects fresh queue/time state.
-        _cachedEstimate = WorldTravelQueueEstimate.Empty;
-    }
-
-    private unsafe WorldTravelLiveState ReadAgentWorldTravel()
-    {
         try
         {
-            var agent = AgentWorldTravel.Instance();
-            if (agent == null) return default;
-            var inQueue = agent->IsInQueue || _condition[ConditionFlag.WaitingToVisitOtherWorld];
-            var ready = agent->IsReady || _condition[ConditionFlag.ReadyingVisitOtherWorld];
-            if (!inQueue && !ready) return default;
-            var destName = agent->DestinationWorldName.ToString();
+            var currentWorldId = _player.CurrentWorld.RowId;
+            var currentWorldName = _player.CurrentWorld.ValueNullable?.Name.ToString() ?? string.Empty;
+            _cachedLive = ReadAgentWorldTravel();
+            if (_model.UpdateLiveState(_cachedLive, currentWorldId, currentWorldName, _nearby.LastCount, nowMs, DateTime.UtcNow, out _))
+            {
+                try { _config.Save(); }
+                catch (Exception ex) { PluginLog.Warning(ex, "Unable to save world travel queue calibration sample"); }
+            }
+            // Invalidate cached estimate so next Read reflects fresh queue/time state.
+            _cachedEstimate = WorldTravelQueueEstimate.Empty;
+        }
+        catch (Exception ex)
+        {
+            _cachedLive = default;
+            _cachedEstimate = WorldTravelQueueEstimate.Empty;
+            if (!_pollErrorLogged)
+            {
+                _pollErrorLogged = true;
+                PluginLog.Warning(ex, "[跨服排队估算] 采样失败，已自动降级");
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private WorldTravelLiveState ReadAgentWorldTravel()
+    {
+        var condInQueue = _condition[ConditionFlag.WaitingToVisitOtherWorld];
+        var condReady = _condition[ConditionFlag.ReadyingVisitOtherWorld];
+        if (!AgentAccessor.TryRead(condInQueue, condReady, out var live))
+        {
+            if (!condInQueue && !condReady) return default;
             return new WorldTravelLiveState(
                 IsInQueue: true,
-                IsReady: ready,
-                DestinationWorldId: agent->DestinationWorldId,
-                DestinationWorldName: destName,
-                QueuePosition: agent->QueuePosition,
-                QueueElapsedSeconds: agent->QueueElapsedSeconds,
-                QueueEstimatedWaitSeconds: agent->QueueEstimatedWait);
+                IsReady: condReady,
+                DestinationWorldId: 0,
+                DestinationWorldName: string.Empty,
+                QueuePosition: 0,
+                QueueElapsedSeconds: 0,
+                QueueEstimatedWaitSeconds: 0);
         }
-        catch
+        return live;
+    }
+
+    private sealed class AgentWorldTravelAccessor
+    {
+        private bool _initialized;
+        private bool _loggedFallback;
+        private MethodInfo? _instanceMethod;
+        private int? _destWorldIdOffset;
+        private int? _destWorldNameOffset;
+        private int? _isInQueueOffset;
+        private int? _isReadyOffset;
+        private int? _queueElapsedOffset;
+        private int? _queuePositionOffset;
+        private int? _queueEstimatedWaitOffset;
+        private int? _utf8StringPtrOffset;
+        private int? _utf8BufUsedOffset;
+
+        private void EnsureInitialized()
         {
-            return default;
+            if (_initialized) return;
+            _initialized = true;
+            try
+            {
+                Type? agentType = null;
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (!string.Equals(asm.GetName().Name, "FFXIVClientStructs", StringComparison.Ordinal))
+                        continue;
+                    agentType = asm.GetType("FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentWorldTravel", throwOnError: false);
+                    if (agentType != null) break;
+                }
+                agentType ??= Type.GetType("FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentWorldTravel, FFXIVClientStructs", throwOnError: false);
+                if (agentType == null)
+                {
+                    LogFallbackOnce("未在 FFXIVClientStructs 中找到 AgentWorldTravel，跨服排队估算已自动改用状态标记。");
+                    return;
+                }
+
+                var inst = agentType.GetMethod("Instance", BindingFlags.Public | BindingFlags.Static, null, Type.EmptyTypes, null);
+                if (inst == null || !inst.ReturnType.IsPointer)
+                {
+                    LogFallbackOnce("当前版本的 AgentWorldTravel.Instance 签名不匹配，跨服排队估算已自动改用状态标记。");
+                    return;
+                }
+
+                _instanceMethod = inst;
+                _destWorldIdOffset = FindOffset(agentType, "DestinationWorldId", typeof(ushort));
+                _isInQueueOffset = FindOffset(agentType, "IsInQueue", typeof(bool));
+                _isReadyOffset = FindOffset(agentType, "IsReady", typeof(bool));
+                _queueElapsedOffset = FindOffset(agentType, "QueueElapsedSeconds", typeof(uint));
+                _queuePositionOffset = FindOffset(agentType, "QueuePosition", typeof(uint));
+                _queueEstimatedWaitOffset = FindOffset(agentType, "QueueEstimatedWait", typeof(uint));
+
+                var nameField = agentType.GetField("DestinationWorldName", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                if (nameField != null && nameField.FieldType.FullName == "FFXIVClientStructs.FFXIV.Client.System.String.Utf8String")
+                {
+                    _destWorldNameOffset = nameField.GetCustomAttribute<FieldOffsetAttribute>()?.Value;
+                    var utf8Type = nameField.FieldType;
+                    var strPtrField = utf8Type.GetField("StringPtr", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                    if (strPtrField != null)
+                        _utf8StringPtrOffset = strPtrField.GetCustomAttribute<FieldOffsetAttribute>()?.Value;
+                    _utf8BufUsedOffset = FindOffset(utf8Type, "BufUsed", typeof(long));
+                }
+
+                if (!_isInQueueOffset.HasValue && !_isReadyOffset.HasValue)
+                    LogFallbackOnce("当前卫月的 FFXIVClientStructs 不含 AgentWorldTravel.IsInQueue，跨服排队估算已自动改用状态标记。");
+            }
+            catch (Exception ex)
+            {
+                _instanceMethod = null;
+                LogFallbackOnce($"初始化 AgentWorldTravel 动态读取失败，已降级为状态标记：{ex.Message}");
+            }
+        }
+
+        private void LogFallbackOnce(string message)
+        {
+            if (_loggedFallback) return;
+            _loggedFallback = true;
+            PluginLog.Log($"[跨服排队估算] {message}");
+        }
+
+        private static int? FindOffset(Type type, string fieldName, Type expectedType)
+        {
+            var field = type.GetField(fieldName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            if (field == null || field.FieldType != expectedType) return null;
+            return field.GetCustomAttribute<FieldOffsetAttribute>()?.Value;
+        }
+
+        internal unsafe bool TryRead(bool condInQueue, bool condReady, out WorldTravelLiveState result)
+        {
+            result = default;
+            EnsureInitialized();
+            if (_instanceMethod == null) return false;
+            try
+            {
+                var boxedPtr = _instanceMethod.Invoke(null, null);
+                if (boxedPtr == null) return false;
+                var ptr = (byte*)Pointer.Unbox(boxedPtr);
+                if (ptr == null) return false;
+
+                var inQueue = condInQueue || (_isInQueueOffset.HasValue && *(ptr + _isInQueueOffset.Value) != 0);
+                var ready = condReady || (_isReadyOffset.HasValue && *(ptr + _isReadyOffset.Value) != 0);
+                if (!inQueue && !ready) return true;
+
+                var destWorldId = _destWorldIdOffset.HasValue ? *(ushort*)(ptr + _destWorldIdOffset.Value) : (ushort)0;
+                var queuePos = _queuePositionOffset.HasValue ? *(uint*)(ptr + _queuePositionOffset.Value) : 0u;
+                var queueElapsed = _queueElapsedOffset.HasValue ? *(uint*)(ptr + _queueElapsedOffset.Value) : 0u;
+                var queueWait = _queueEstimatedWaitOffset.HasValue ? *(uint*)(ptr + _queueEstimatedWaitOffset.Value) : 0u;
+                var destName = ReadUtf8String(ptr + (_destWorldNameOffset ?? 0), _destWorldNameOffset.HasValue);
+
+                result = new WorldTravelLiveState(
+                    IsInQueue: true,
+                    IsReady: ready,
+                    DestinationWorldId: destWorldId,
+                    DestinationWorldName: destName,
+                    QueuePosition: queuePos,
+                    QueueElapsedSeconds: queueElapsed,
+                    QueueEstimatedWaitSeconds: queueWait);
+                return true;
+            }
+            catch
+            {
+                _instanceMethod = null;
+                return false;
+            }
+        }
+
+        private unsafe string ReadUtf8String(byte* fieldPtr, bool hasOffset)
+        {
+            if (!hasOffset || !_utf8StringPtrOffset.HasValue) return string.Empty;
+            var strPtr = *(nint*)(fieldPtr + _utf8StringPtrOffset.Value);
+            if (strPtr == 0) return string.Empty;
+            if (_utf8BufUsedOffset.HasValue)
+            {
+                var used = *(long*)(fieldPtr + _utf8BufUsedOffset.Value);
+                if (used <= 0 || used > 1024) return string.Empty;
+                return (Marshal.PtrToStringUTF8(strPtr, (int)used) ?? string.Empty).TrimEnd('\0');
+            }
+            return Marshal.PtrToStringUTF8(strPtr) ?? string.Empty;
         }
     }
 }
