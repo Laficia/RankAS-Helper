@@ -8,17 +8,8 @@
 
 ## 安装
 
-本插件仅通过统一主订阅库发布更新。在国服卫月「设置 → 第三方插件库」添加：
+暂只支持本地安装工作
 
-```text
-https://raw.githubusercontent.com/Laficia/DalamudPlugins/main/pluginmaster.json
-```
-
-刷新后搜索 **RankA/S Helper** 安装即可（首次使用请先停用原版 Hunt Helper 避免命令冲突）。
-
-- [详细使用指南](USER_GUIDE.zh-CN.md)
-- [安装包下载](https://github.com/Laficia/RankAS-Helper/releases)
-- [旧订阅换源说明](https://github.com/Laficia/DalamudPlugins/blob/main/MIGRATION.md)
 
 ## 本地编译
 

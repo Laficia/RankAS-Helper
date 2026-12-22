@@ -1,0 +1,342 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-dalamud-theme="dark"], [data-dalamud-theme="dark"] *));
+
+@theme inline {
+  --breakpoint-xs: 360px;
+  --breakpoint-sm: 480px;
+  --breakpoint-md: 640px;
+  --breakpoint-lg: 800px;
+  --breakpoint-xl: 1024px;
+  --font-sans: "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", "Cascadia Mono", Consolas, "Microsoft YaHei UI", ui-monospace, monospace;
+}
+
+@layer base {
+  :root,
+  [data-dalamud-theme="dark"] {
+    --lg-accent: #5ac8fa;
+    --lg-accent-2: #0a84ff;
+    --lg-accent-soft: rgba(90, 200, 250, 0.22);
+    --lg-accent-glow: rgba(10, 132, 255, 0.42);
+    --lg-accent-ink: #ffffff;
+
+    --lg-shell-bg: linear-gradient(
+      145deg,
+      rgba(26, 30, 44, 0.56) 0%,
+      rgba(16, 19, 30, 0.48) 52%,
+      rgba(22, 26, 40, 0.54) 100%
+    );
+    --lg-header-bg: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.05) 100%
+    );
+    --lg-card-bg: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.11) 0%,
+      rgba(255, 255, 255, 0.04) 60%,
+      rgba(255, 255, 255, 0.07) 100%
+    );
+    --lg-card-hover: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.07) 100%
+    );
+    --lg-inset-bg: rgba(8, 11, 20, 0.34);
+    --lg-popover-bg: rgba(20, 24, 38, 0.88);
+    --lg-table-head-bg: rgba(18, 22, 34, 0.86);
+
+    --lg-border: rgba(255, 255, 255, 0.22);
+    --lg-border-strong: rgba(255, 255, 255, 0.36);
+    --lg-border-subtle: rgba(255, 255, 255, 0.1);
+    --lg-specular-top: rgba(255, 255, 255, 0.48);
+    --lg-specular-bottom: rgba(255, 255, 255, 0.08);
+    --lg-shadow-window:
+      0 24px 60px rgba(0, 0, 0, 0.42),
+      0 4px 16px rgba(0, 0, 0, 0.28),
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.38),
+      inset 0 -1px 0.5px rgba(255, 255, 255, 0.08);
+    --lg-shadow-card:
+      0 8px 24px rgba(0, 0, 0, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.24),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+    --lg-shadow-pill:
+      0 4px 14px rgba(0, 0, 0, 0.24),
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.32),
+      inset 0 -1px 0.5px rgba(0, 0, 0, 0.18);
+
+    --lg-pill-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.06) 100%);
+    --lg-pill-bg-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.11) 100%);
+    --lg-thumb-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(232, 240, 255, 0.78) 100%);
+    --lg-thumb-shadow:
+      0 3px 10px rgba(0, 0, 0, 0.36),
+      inset 0 1px 1px rgba(255, 255, 255, 0.95),
+      inset 0 -1px 1px rgba(15, 23, 42, 0.16);
+
+    --lg-text: #f6f8ff;
+    --lg-text-secondary: rgba(226, 234, 248, 0.8);
+    --lg-text-muted: rgba(176, 190, 218, 0.72);
+
+    --lg-radius-shell: 22px;
+    --lg-radius-card: 16px;
+    --lg-radius-control: 11px;
+    --lg-blur-scale: 1;
+    --lg-glass-opacity: 1;
+  }
+
+  [data-dalamud-theme="light"] {
+    --lg-shell-bg: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.62) 0%,
+      rgba(240, 245, 255, 0.5) 52%,
+      rgba(248, 250, 255, 0.58) 100%
+    );
+    --lg-header-bg: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(255, 255, 255, 0.42) 100%
+    );
+    --lg-card-bg: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.68) 0%,
+      rgba(255, 255, 255, 0.42) 100%
+    );
+    --lg-card-hover: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.84) 0%,
+      rgba(244, 248, 255, 0.62) 100%
+    );
+    --lg-inset-bg: rgba(15, 23, 42, 0.06);
+    --lg-popover-bg: rgba(250, 252, 255, 0.94);
+    --lg-table-head-bg: rgba(244, 248, 255, 0.9);
+
+    --lg-border: rgba(255, 255, 255, 0.78);
+    --lg-border-strong: rgba(255, 255, 255, 0.95);
+    --lg-border-subtle: rgba(15, 23, 42, 0.09);
+    --lg-specular-top: rgba(255, 255, 255, 0.98);
+    --lg-specular-bottom: rgba(15, 23, 42, 0.06);
+    --lg-shadow-window:
+      0 22px 54px rgba(15, 23, 42, 0.16),
+      0 4px 14px rgba(15, 23, 42, 0.08),
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.98),
+      inset 0 -1px 0.5px rgba(15, 23, 42, 0.06);
+    --lg-shadow-card:
+      0 6px 20px rgba(15, 23, 42, 0.07),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      inset 0 -1px 0 rgba(15, 23, 42, 0.04);
+    --lg-shadow-pill:
+      0 3px 10px rgba(15, 23, 42, 0.09),
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.98);
+
+    --lg-pill-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(236, 242, 252, 0.68) 100%);
+    --lg-pill-bg-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(232, 239, 252, 0.86) 100%);
+    --lg-thumb-bg: linear-gradient(180deg, #ffffff 0%, rgba(241, 245, 255, 0.92) 100%);
+    --lg-thumb-shadow:
+      0 3px 10px rgba(15, 23, 42, 0.16),
+      inset 0 1px 1px #ffffff;
+
+    --lg-text: #0f172a;
+    --lg-text-secondary: rgba(30, 41, 59, 0.86);
+    --lg-text-muted: rgba(71, 85, 105, 0.8);
+  }
+
+  [data-lg-accent="glacier"] {
+    --lg-accent: #5ac8fa;
+    --lg-accent-2: #0a84ff;
+    --lg-accent-soft: rgba(10, 132, 255, 0.24);
+    --lg-accent-glow: rgba(90, 200, 250, 0.44);
+  }
+  [data-lg-accent="aurora"] {
+    --lg-accent: #bf5af2;
+    --lg-accent-2: #5e5ce6;
+    --lg-accent-soft: rgba(191, 90, 242, 0.24);
+    --lg-accent-glow: rgba(191, 90, 242, 0.46);
+  }
+  [data-lg-accent="amber"] {
+    --lg-accent: #ffd60a;
+    --lg-accent-2: #ff9f0a;
+    --lg-accent-soft: rgba(255, 159, 10, 0.24);
+    --lg-accent-glow: rgba(255, 180, 40, 0.44);
+  }
+  [data-lg-accent="rose"] {
+    --lg-accent: #ff6482;
+    --lg-accent-2: #ff375f;
+    --lg-accent-soft: rgba(255, 55, 95, 0.24);
+    --lg-accent-glow: rgba(255, 100, 130, 0.44);
+  }
+  [data-lg-accent="graphite"] {
+    --lg-accent: #a8b6cc;
+    --lg-accent-2: #6e7d96;
+    --lg-accent-soft: rgba(148, 163, 184, 0.24);
+    --lg-accent-glow: rgba(148, 163, 184, 0.34);
+  }
+
+  html {
+    font-size: clamp(12.5px, calc(14px * var(--dalamud-scale, 1)), 22px);
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent !important;
+    color: var(--lg-text);
+    font-family: var(--font-sans);
+    text-autospace: normal;
+    overflow: hidden;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Standalone browser preview backdrop (never shown inside Dalamud DX11 overlay) */
+  html.lg-standalone body {
+    background:
+      radial-gradient(ellipse 68% 58% at 18% 12%, rgba(56, 189, 248, 0.42), transparent 62%),
+      radial-gradient(ellipse 62% 54% at 84% 18%, rgba(168, 85, 247, 0.42), transparent 60%),
+      radial-gradient(ellipse 70% 56% at 50% 90%, rgba(244, 114, 182, 0.34), transparent 64%),
+      radial-gradient(ellipse 56% 52% at 8% 82%, rgba(251, 191, 36, 0.24), transparent 62%),
+      linear-gradient(135deg, #0b1020 0%, #111936 48%, #0d1528 100%) !important;
+  }
+  html.lg-standalone[data-dalamud-theme="light"] body {
+    background:
+      radial-gradient(ellipse 68% 58% at 18% 12%, rgba(125, 211, 252, 0.72), transparent 60%),
+      radial-gradient(ellipse 62% 54% at 84% 18%, rgba(216, 180, 254, 0.68), transparent 60%),
+      radial-gradient(ellipse 70% 56% at 50% 90%, rgba(251, 207, 232, 0.65), transparent 64%),
+      linear-gradient(135deg, #e0edff 0%, #f0eaff 50%, #e7f6ff 100%) !important;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--lg-border-subtle);
+  }
+
+  pre,
+  code,
+  .font-mono {
+    text-autospace: no-autospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Signature iOS 26 Liquid Glass Optical Utilities */
+.lg-shell {
+  position: relative;
+  border-radius: var(--lg-radius-shell);
+  background: var(--lg-shell-bg);
+  border: 1px solid var(--lg-border);
+  box-shadow: var(--lg-shadow-window);
+  backdrop-filter: blur(calc(24px * var(--lg-blur-scale))) saturate(1.75);
+  -webkit-backdrop-filter: blur(calc(24px * var(--lg-blur-scale))) saturate(1.75);
+  overflow: hidden;
+}
+
+.lg-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(255, 255, 255, 0.12) 28%,
+    rgba(90, 200, 250, 0.14) 55%,
+    rgba(255, 255, 255, 0.06) 76%,
+    rgba(255, 255, 255, 0.28) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.lg-header {
+  background: var(--lg-header-bg);
+  border: 1px solid var(--lg-border);
+  box-shadow: var(--lg-shadow-card);
+  backdrop-filter: blur(calc(22px * var(--lg-blur-scale))) saturate(1.85);
+  -webkit-backdrop-filter: blur(calc(22px * var(--lg-blur-scale))) saturate(1.85);
+}
+
+.lg-card {
+  position: relative;
+  border-radius: var(--lg-radius-card);
+  background: var(--lg-card-bg);
+  border: 1px solid var(--lg-border);
+  box-shadow: var(--lg-shadow-card);
+  backdrop-filter: blur(calc(18px * var(--lg-blur-scale))) saturate(1.65);
+  -webkit-backdrop-filter: blur(calc(18px * var(--lg-blur-scale))) saturate(1.65);
+}
+
+.lg-card-hover:hover {
+  background: var(--lg-card-hover);
+  border-color: var(--lg-border-strong);
+}
+
+.lg-lens {
+  position: relative;
+  border-radius: 999px;
+  background: var(--lg-pill-bg);
+  border: 1px solid var(--lg-border);
+  box-shadow: var(--lg-shadow-pill);
+  backdrop-filter: blur(calc(20px * var(--lg-blur-scale))) saturate(1.9);
+  -webkit-backdrop-filter: blur(calc(20px * var(--lg-blur-scale))) saturate(1.9);
+}
+
+.lg-lens-active {
+  background: linear-gradient(180deg, var(--lg-accent) 0%, var(--lg-accent-2) 100%);
+  border-color: rgba(255, 255, 255, 0.45);
+  color: var(--lg-accent-ink);
+  box-shadow:
+    0 6px 18px var(--lg-accent-glow),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.52),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.14);
+}
+
+.lg-inset {
+  background: var(--lg-inset-bg);
+  border: 1px solid var(--lg-border-subtle);
+  border-radius: var(--lg-radius-control);
+}
+
+.lg-popover {
+  background: var(--lg-popover-bg);
+  border: 1px solid var(--lg-border-strong);
+  border-radius: 16px;
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  backdrop-filter: blur(28px) saturate(1.9);
+  -webkit-backdrop-filter: blur(28px) saturate(1.9);
+}
+
+.lg-selectable {
+  user-select: text;
+}
+
+.lg-scroll-fade {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 10px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 10px), transparent 100%);
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+}
+[data-dalamud-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.22);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--lg-accent);
+}

@@ -60,7 +60,7 @@ public partial class HuntTrainUI
         return (current, worlds, view);
     }
 
-    internal NativeTrainSnapshot NativeSnapshot()
+    internal NativeTrainSnapshot NativeSnapshot(bool forceVisible = false)
     {
         var (current, worlds, view) = PrepareTrainTabs();
         var world = DisplayWorldId;
@@ -69,7 +69,7 @@ public partial class HuntTrainUI
         var records = _mobList;
         var (groups, selected, visible) = view;
         var version = selected.Version;
-        var nativeVisible = _huntTrainWindowVisible && NativePresentation;
+        var nativeVisible = forceVisible || (_huntTrainWindowVisible && NativePresentation);
         var leader = nativeVisible ? GetLeaderView() : null;
         var rows = (nativeVisible ? visible : Enumerable.Empty<int>()).Select(index =>
         {

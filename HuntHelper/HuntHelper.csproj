@@ -8,7 +8,14 @@
     <Description>HuntHelper 跨服找A，S车报点</Description>
     <Copyright></Copyright>
     <PackageProjectUrl>https://github.com/Laficia/RankAS-Helper</PackageProjectUrl>
+    <DefaultItemExcludes>$(DefaultItemExcludes);UI\**;UIRoot\**</DefaultItemExcludes>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="UIRoot\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
 
 
   <ItemGroup>
