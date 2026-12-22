@@ -45,7 +45,10 @@ namespace HuntHelper
         private const string KirlirgerCommand = "/hhos";
         private const string SSMinionCommand = "/hhss";
         private const string TriggerPresetsCommand = "/hhtrigger";
+        private const string WebUiHubCommand = "/hhweb";
         private const string DebugCommand = "/hhdebug";
+        private object? _webUiHost;
+        private bool WebUiActive => _webUiHost is not null;
         [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
         private ICommandManager CommandManager { get; init; }
         private IDalamudPluginInterface PluginInterface { get; init; }
@@ -67,6 +70,7 @@ namespace HuntHelper
         private NativeTrainRuntime NativeTrains { get; init; }
         private TrainManager SRankManager { get; init; }
         private HuntPointMacroManager PointMacros { get; init; }
+        private CrystalConductor CrystalConductor { get; init; }
         private HuntPointMacroUI PointMacroUI { get; init; }
         private BucketFeedCache BucketCache { get; init; }
         private NarrowRiftBucketClient RiftBucket { get; init; }
@@ -224,6 +228,7 @@ namespace HuntHelper
                 (text, rank) => PointMacros.SendTemplate(text, (rank == "S" ? SRankUI : HuntTrainUI)?.SelectedMacroMob, rank),
                 selectedSMob: () => SRankUI?.SelectedMacroMob, currentWorld: () => playerState.CurrentWorld.RowId);
             PointMacroUI.FormatHuntName = PointMacros.DisplayName;
+            MapUi.ShoutMob = (mob, template, rank) => PointMacros.SendTemplate(template, mob, rank);
             PointMacroUI.TargetPlayer = () =>
             {
                 if (targets.Target is not IPlayerCharacter player) return null;
@@ -244,6 +249,10 @@ namespace HuntHelper
             HuntTrainUI.OpenARecording = () => HuntFinderUI.OpenRecording(
                 (worlds, version) => TrainManager.StartManualARecording(worlds, version, HuntManager.GetARankVersion));
             HuntTrainUI.CompactRelayStatus = () => SonarRecorder.CompactAStatus;
+            CrystalConductor = new CrystalConductor(
+                clientState, playerState, condition, objectTable,
+                TrainManager, HuntManager, Automation, PointMacros);
+            HuntTrainUI.Conductor = CrystalConductor;
             SRankUI = new HuntTrainUI(SRankManager,Configuration,NavigationManager,Automation,()=>{},MapUi.ToggleWindow,()=>Automation.Session.Active,
                 ()=>Automation.Session.Stop(),mob=>HuntManager.GetSRankVersion(mob.MobID),HuntManager.SRankRoster, "S",
                 () => SonarRecorder.CombinedSStatus, HuntTrainUI.ToggleWindow, PointMacros, () => PointMacroUI.ToggleWindow("S"));
@@ -373,7 +382,24 @@ namespace HuntHelper
             CommandManager.AddHandler(AfkSpotCommand, new CommandInfo((_, _) => SRankUI.RiftWindow?.OpenTab(PointCenterTab.Afk, playerState.CurrentWorld.RowId, toggleIfSameOpen: true)) { HelpMessage = "打开国服挂机 S 怪点位图（湿地/迷津/伊尔美格）" });
             CommandManager.AddHandler(KirlirgerCommand, new CommandInfo((_, _) => SRankUI.RiftWindow?.OpenTab(PointCenterTab.Kirlirger, playerState.CurrentWorld.RowId, toggleIfSameOpen: true)) { HelpMessage = "打开奥山奇里格全服进度与共享薄雾天气窗口" });
             CommandManager.AddHandler(SSMinionCommand, new CommandInfo((_, _) => SRankUI.RiftWindow?.OpenTab(PointCenterTab.SSMinion, playerState.CurrentWorld.RowId, toggleIfSameOpen: true)) { HelpMessage = "打开 SS 前置小怪与 SS 本体固定位置播报面板" });
-            CommandManager.AddHandler(TriggerPresetsCommand, new CommandInfo((_, _) => PointMacroUI.ToggleTriggerPresetsWindow()) { HelpMessage = "打开触发人预填排序与历史记录管理模块" });
+            CommandManager.AddHandler(TriggerPresetsCommand, new CommandInfo((_, _) =>
+            {
+                if (_webUiHost != null) HuntHelper.WebUI.WebUiBootstrap.OpenRoute(_webUiHost, HuntHelper.WebUI.WebUiContracts.RouteMacro);
+                else PointMacroUI.ToggleTriggerPresetsWindow();
+            }) { HelpMessage = "打开触发人预填排序与历史记录管理模块" });
+            CommandManager.AddHandler(WebUiHubCommand, new CommandInfo((_, _) =>
+            {
+                if (_webUiHost != null) HuntHelper.WebUI.WebUiBootstrap.OpenRoute(_webUiHost, HuntHelper.WebUI.WebUiContracts.RouteHub, toggle: true);
+                else OpenHuntTrainUI();
+            }) { HelpMessage = "打开 RankA/S Helper Liquid Glass 控制台（WebUI）" });
+
+            _webUiHost = HuntHelper.WebUI.WebUiBootstrap.TryCreate(
+                pluginInterface, framework, pluginLog, TextureProvider, dataManager,
+                Configuration, HuntManager, MapDataManager,
+                HuntTrainUI, SRankUI, MapUi, HuntFinderUI, PointMacroUI,
+                SRankUI.RiftWindow!, CounterUI, SpawnPointFinderUI);
+            if (WebUiActive)
+                pluginLog.Info("RankA/S Helper WebUI (iOS Liquid Glass) 已启用。");
 
             // Some CN font atlases trim the first stroke of 复. Load only these four
             // glyphs for the S conductor button. Push falls back to the active font if unavailable.
@@ -413,6 +439,7 @@ namespace HuntHelper
             _copyLabelFont?.Dispose();
             PluginInterface.UiBuilder.OpenConfigUi -= OpenMapUI;
             PluginInterface.UiBuilder.OpenMainUi -= OpenHuntTrainUI;
+            if (_webUiHost != null) { HuntHelper.WebUI.WebUiBootstrap.Dispose(_webUiHost); _webUiHost = null; }
             NativeTrains.Dispose();
             //save hunttrainui config first
             HuntTrainUI.SaveSettings();
@@ -460,6 +487,7 @@ namespace HuntHelper
             CommandManager.RemoveHandler(KirlirgerCommand);
             CommandManager.RemoveHandler(SSMinionCommand);
             CommandManager.RemoveHandler(TriggerPresetsCommand);
+            CommandManager.RemoveHandler(WebUiHubCommand);
 
             HuntManager.Dispose();
             TrainManager.Dispose();
@@ -587,7 +615,7 @@ namespace HuntHelper
         private void DrawUI()
         {
             NativeTrains.Drain(HuntTrainUI, SRankUI, HuntFinderUI, PointMacroUI, _saveNativeSize);
-            var native = Configuration.UseNativeHuntWindows && !NativeTrains.Failed;
+            var native = !WebUiActive && Configuration.UseNativeHuntWindows && !NativeTrains.Failed;
             if (native && !_lastNativeEnabled) _nextNativeSnapshot = 0;
             _lastNativeEnabled = native;
             HuntTrainUI.NativePresentation = SRankUI.NativePresentation = HuntFinderUI.NativePresentation = PointMacroUI.NativePresentation = native;
@@ -600,11 +628,21 @@ namespace HuntHelper
             ScanHuntTrain();
             ScanLivingSSMinion();
             Automation.Tick();
+            CrystalConductor.Tick(Environment.TickCount64);
             try
             {
                 HuntTrainUI.NearbyPlayersText = SRankUI.NearbyPlayersText = _nearbyPlayers.Read(
                     HuntTrainUI.HuntTrainWindowVisible || SRankUI.HuntTrainWindowVisible, Environment.TickCount64);
                 _queueEstimator.TickBackground(Environment.TickCount64);
+                if (_webUiHost != null)
+                {
+                    HuntHelper.WebUI.WebUiBootstrap.SyncAndPush(_webUiHost, Environment.TickCount64);
+                    PointerUI.Draw();
+#if DEBUG
+                    DebugUI.Draw();
+#endif
+                    return;
+                }
                 MapUi.Draw();
                 HuntTrainUI.Draw();
                 SRankUI.Draw();

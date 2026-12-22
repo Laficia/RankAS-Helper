@@ -12,6 +12,7 @@ namespace HuntHelper
     public class Configuration : HuntTrainSettings, IPluginConfiguration
     {
         public int Version { get; set; } = 0;
+        public WebUI.WebUiPreferences WebUi { get; set; } = new();
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Include)]
         public bool UseNativeHuntWindows { get; private set; }
         public Vector2 NativeFinderWindowSize { get; set; } = new(610, 640);
