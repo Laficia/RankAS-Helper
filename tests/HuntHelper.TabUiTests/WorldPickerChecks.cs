@@ -36,7 +36,7 @@ internal static class WorldPickerChecks
         Frame();Frame();Check(Picker.DataCenter=="豆豆柴" && Picker.VisibleWorlds.Count==5 && Picker.WorldBounds.Count==5 &&
             !Picker.WorldBounds.ContainsKey(1200));
         Console.WriteLine("PASS CN selector shows the five available Doudouchai servers");
-        Click(Picker.ComboBounds);Check(Picker.GroupBounds.Count==5 && new[]{"陆行鸟","莫古力","猫小胖","豆豆柴",""}.All(Picker.GroupBounds.ContainsKey));
+        Click(Picker.ComboBounds);Check(Picker.GroupBounds.Count==5 && new[]{"陆行鸟","猫小胖","莫古力","豆豆柴",""}.All(Picker.GroupBounds.ContainsKey));
         Click(Picker.GroupBounds["陆行鸟"]);Check(Picker.VisibleWorlds.Count==8);
         Console.WriteLine("PASS Native data-center dropdown exposes all four CN groups and All");
         Click(Picker.WorldBounds[1044]);Click(Picker.WorldBounds[1042]);Check(Order.SequenceEqual(new uint[]{1044,1042}));
@@ -58,7 +58,7 @@ internal static class WorldPickerChecks
         rows.Clear();
         picker.AddNativeRows(rows, Worlds, 1183, order, true);
         var filter = rows.Single(r => r.Key == "dc");
-        Check(filter.Value == "豆豆柴" && filter.Choices!.Select(c => c.Label).SequenceEqual(new[] { "全部大区", "陆行鸟", "莫古力", "猫小胖", "豆豆柴" }));
+        Check(filter.Value == "豆豆柴" && filter.Choices!.Select(c => c.Label).SequenceEqual(new[] { "全部大区", "陆行鸟", "猫小胖", "莫古力", "豆豆柴" }));
         foreach (var group in filter.Choices!)
         {
             rows.Clear();

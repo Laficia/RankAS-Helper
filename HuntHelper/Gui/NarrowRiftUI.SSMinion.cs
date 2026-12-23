@@ -247,53 +247,47 @@ internal sealed partial class NarrowRiftUI
         else
         {
             var availW = ImGui.GetContentRegionAvail().X;
-            var mapSide = MathF.Floor(Math.Clamp(MathF.Min(midHeight - 22f * scale, availW * 0.46f), 220f * scale, 400f * scale));
-
-            if (ImGui.BeginChild("##SSMidMapCol", new Vector2(mapSide + 6f * scale, midHeight), false, ImGuiWindowFlags.NoScrollbar))
+            var cardH = MathF.Max(220f * scale, midHeight);
+            if (ImGui.BeginChild("##SSMidCardsCol", new Vector2(availW, cardH), false))
             {
-                DrawSSMinionMap(zone, mapId, displayZone, bossName, mapSide, scale);
-                ImGui.TextDisabled("红圆=1~4前置 · 紫菱=SS本体 · 点击标点");
-            }
-            ImGui.EndChild();
-
-            ImGui.SameLine(0, 8f * scale);
-
-            if (ImGui.BeginChild("##SSMidCardsCol", new Vector2(-1, midHeight), false))
-            {
-                // Unified SS Boss fixed point card
+                var pad2 = ImGui.GetStyle().FramePadding.X * 2f;
+                // Unified SS Boss fixed point card (MagicBucket minimal-linear, zero embedded map load)
                 var bossBg = IsLightTheme
                     ? new Vector4(0.95f, 0.92f, 1.00f, 0.96f)
                     : new Vector4(0.22f, 0.13f, 0.32f, 0.72f);
-                var bossBorder = new Vector4(0.68f, 0.36f, 0.96f, 0.85f);
-                if (BeginAutoHeightCard("##SSBossFixedCard", scale, bossBg, bossBorder))
+                var bossAccent = new Vector4(0.66f, 0.28f, 0.96f, 0.98f);
+                if (BeginAutoHeightCard("##SSBossFixedCard", scale, bossBg, bossAccent with { W = 0.78f }, topAccent: bossAccent))
                 {
-                    DrawBadge("SS 本体", new Vector4(0.62f, 0.22f, 0.94f, 0.98f), Vector4.One, scale);
-                    ImGui.SameLine(0, 6f * scale);
-                    ImGui.AlignTextToFramePadding();
-                    ImGui.TextUnformatted($"{bossName} · 固定位置 ({zone.BossPoint.X:0.0}, {zone.BossPoint.Y:0.0})");
-                    ImGui.Separator();
-
-                    var pad2 = ImGui.GetStyle().FramePadding.X * 2f;
-                    ImGui.AlignTextToFramePadding();
-                    ImGui.TextDisabled(curZone == zone.TerritoryId ? "当前所在地图" : "预览模式");
-
                     var curWorldInfo = sRankManager.GetCurrentWorld();
                     var curInstance = curZone == zone.TerritoryId ? MapHelpers.CurrentInstance : 0u;
                     var ssInS = curWorldInfo.WorldID != 0 && IsSpotInSRank(curWorldInfo.WorldID, zone.BossNameId, curInstance, zone.TerritoryId);
                     var addLabel = ssInS ? "已入S" : "+S车";
-                    var btnsW = ImGui.CalcTextSize("标点").X + ImGui.CalcTextSize("播报").X +
+                    var btnsW = ImGui.CalcTextSize("播报").X +
                                 ImGui.CalcTextSize("测试").X + ImGui.CalcTextSize(addLabel).X + ImGui.CalcTextSize("前往").X +
-                                pad2 * 5f + 18f * scale;
-                    RightAlignSameLine(btnsW, 6f * scale);
+                                pad2 * 4f + 14f * scale;
+                    var bossRowW = ImGui.GetContentRegionAvail().X;
+                    var bossRowH = MathF.Max(28f * scale, ImGui.GetFrameHeight() + 6f * scale);
+                    var bossTip = $"点击弹出游戏地图并在 SS 本体「{bossName}」{displayZone} ({zone.BossPoint.X:0.0}, {zone.BossPoint.Y:0.0}) 插红旗";
 
-                    if (ImGui.SmallButton("标点##BossFlag"))
+                    if (DrawLinearRowBackdrop("##SSBossHit", -1, MathF.Max(120f * scale, bossRowW - btnsW - 8f * scale),
+                            bossRowH, bossAccent, scale, clickable: true, tooltip: bossTip))
                     {
                         _ssLocalStatus = ssMinion.SetMapFlag(zone.TerritoryId, mapId, zone.BossPoint)
-                            ? $"已在地图标记 SS：{bossName} {displayZone} ({zone.BossPoint.X:0.0}, {zone.BossPoint.Y:0.0})"
+                            ? $"已弹出地图并标记 SS：{bossName} {displayZone} ({zone.BossPoint.X:0.0}, {zone.BossPoint.Y:0.0})"
                             : "地图标点失败，请稍后重试。";
                     }
-                    ImGui.SameLine(0, 4f * scale);
 
+                    ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 7f * scale);
+                    ImGui.AlignTextToFramePadding();
+                    DrawBadge("SS 本体", bossAccent, Vector4.One, scale);
+                    ImGui.SameLine(0, 8f * scale);
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextUnformatted($"{bossName} · {displayZone} ({zone.BossPoint.X:0.0}, {zone.BossPoint.Y:0.0})");
+                    ImGui.SameLine(0, 8f * scale);
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextDisabled(curZone == zone.TerritoryId ? "当前图" : "预览");
+
+                    RightAlignSameLine(btnsW, 6f * scale);
                     ImGui.BeginDisabled(macroBusy());
                     if (ImGui.SmallButton("播报##BossSend"))
                         _ssLocalStatus = ssMinion.BroadcastBoss(zone.TerritoryId, echoTest: false);
@@ -337,37 +331,45 @@ internal sealed partial class NarrowRiftUI
 
                 ImGui.Spacing();
 
-                // Unified 4 Minion points card (grouped neatly just like Kirlirger / AFK cards!)
-                if (BeginAutoHeightCard("##SSMinionGroupCard", scale))
+                // Unified 4 Minion points card (minimal-linear rows; click any row to pop open game map & flag)
+                var minionAccent = new Vector4(0.86f, 0.34f, 0.22f, 0.96f);
+                if (BeginAutoHeightCard("##SSMinionGroupCard", scale, topAccent: minionAccent))
                 {
-                    DrawBadge("前置 4 点", new Vector4(0.84f, 0.36f, 0.22f, 0.94f), Vector4.One, scale);
+                    DrawBadge("前置 4 点", minionAccent, Vector4.One, scale);
                     ImGui.SameLine(0, 6f * scale);
                     ImGui.AlignTextToFramePadding();
                     ImGui.TextUnformatted(zone.MinionName);
+                    ImGui.SameLine(0, 8f * scale);
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextDisabled("点击任意点位直接弹出游戏地图并插红旗");
                     ImGui.Separator();
 
-                    var pad2 = ImGui.GetStyle().FramePadding.X * 2f;
                     for (int i = 0; i < zone.Points.Count; i++)
                     {
                         var pt = zone.Points[i];
+                        var rowAvail = ImGui.GetContentRegionAvail().X;
+                        var rowH = MathF.Max(26f * scale, ImGui.GetFrameHeight() + 4f * scale);
+                        var btnsW = ImGui.CalcTextSize("单发").X + ImGui.CalcTextSize("前往").X +
+                                    pad2 * 2f + 6f * scale;
+
                         ImGui.PushID($"SSPt_{i}");
-                        DrawBadge($"{i + 1}号", new Vector4(0.84f, 0.36f, 0.22f, 0.94f), Vector4.One, scale);
-                        ImGui.SameLine(0, 8f * scale);
-                        ImGui.AlignTextToFramePadding();
-                        ImGui.TextUnformatted($"({pt.X:0.0}, {pt.Y:0.0})");
-
-                        var btnsW = ImGui.CalcTextSize("标点").X + ImGui.CalcTextSize("单发").X + ImGui.CalcTextSize("前往").X +
-                                    pad2 * 3f + 10f * scale;
-                        RightAlignSameLine(btnsW, 6f * scale);
-
-                        if (ImGui.SmallButton("标点"))
+                        if (DrawLinearRowBackdrop("##SSRowHit", i, MathF.Max(100f * scale, rowAvail - btnsW - 8f * scale),
+                                rowH, minionAccent, scale, clickable: true,
+                                tooltip: $"点击弹出游戏地图并标记 {displayZone} {i + 1}号前置点 ({pt.X:0.0}, {pt.Y:0.0})"))
                         {
                             _ssLocalStatus = ssMinion.SetMapFlag(zone.TerritoryId, mapId, pt)
-                                ? $"已在地图标记 {displayZone} {i + 1}号点 ({pt.X:0.0}, {pt.Y:0.0})"
+                                ? $"已弹出地图并标记 {displayZone} {i + 1}号点 ({pt.X:0.0}, {pt.Y:0.0})"
                                 : "地图标点失败，请稍后重试。";
                         }
-                        ImGui.SameLine(0, 4f * scale);
 
+                        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 7f * scale);
+                        ImGui.AlignTextToFramePadding();
+                        DrawBadge($"{i + 1}号", minionAccent, Vector4.One, scale);
+                        ImGui.SameLine(0, 8f * scale);
+                        ImGui.AlignTextToFramePadding();
+                        ImGui.TextUnformatted($"{displayZone} ({pt.X:0.0}, {pt.Y:0.0})");
+
+                        RightAlignSameLine(btnsW, 6f * scale);
                         ImGui.BeginDisabled(macroBusy());
                         if (ImGui.SmallButton("单发"))
                         {
@@ -505,78 +507,6 @@ internal sealed partial class NarrowRiftUI
         {
             ImGui.Spacing();
             ImGui.TextColored(TrainTheme.Warning, displayStatus);
-        }
-    }
-
-    private void DrawSSMinionMap(SSMinionZone zone, uint mapId, string displayZone, string bossName, float side, float scale)
-    {
-        var (origin, draw, hovered, mouse) = BeginSpotMapCanvas("##SSMapCanvas", zone.TerritoryId, side, 41f, scale);
-
-        int hoveredIdx = -1;
-        float bestDistSq = MathF.Pow(18f * scale, 2f);
-        var pinR = 9.5f * scale;
-
-        for (int i = 0; i < zone.Points.Count; i++)
-        {
-            var pt = zone.Points[i];
-            var c = SpotToScreen(origin, side, 41f, pt.X, pt.Y);
-            if (hovered)
-            {
-                var dSq = Vector2.DistanceSquared(mouse, c);
-                if (dSq < bestDistSq) { bestDistSq = dSq; hoveredIdx = i; }
-            }
-
-            draw.AddCircleFilled(c, pinR + 2.2f * scale, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.35f)));
-            draw.AddCircleFilled(c, pinR, ImGui.GetColorU32(new Vector4(0.88f, 0.32f, 0.20f, 0.96f)));
-            draw.AddCircle(c, pinR, ImGui.GetColorU32(Vector4.One), 0, 1.7f * scale);
-
-            var label = (i + 1).ToString();
-            var sz = ImGui.CalcTextSize(label);
-            draw.AddText(c - sz * 0.5f, ImGui.GetColorU32(Vector4.One), label);
-        }
-
-        var bc = SpotToScreen(origin, side, 41f, zone.BossPoint.X, zone.BossPoint.Y);
-        if (hovered)
-        {
-            var dSq = Vector2.DistanceSquared(mouse, bc);
-            if (dSq < bestDistSq) { bestDistSq = dSq; hoveredIdx = 99; }
-        }
-        var dR = 13f * scale;
-        var pTop = bc + new Vector2(0, -dR);
-        var pRight = bc + new Vector2(dR, 0);
-        var pBot = bc + new Vector2(0, dR);
-        var pLeft = bc + new Vector2(-dR, 0);
-        draw.AddQuadFilled(pTop, pRight, pBot, pLeft, ImGui.GetColorU32(new Vector4(0.58f, 0.18f, 0.92f, 0.98f)));
-        draw.AddQuad(pTop, pRight, pBot, pLeft, ImGui.GetColorU32(new Vector4(1f, 0.88f, 0.36f, 1f)), 2f * scale);
-        var ssSz = ImGui.CalcTextSize("SS");
-        draw.AddText(bc - ssSz * 0.5f, ImGui.GetColorU32(Vector4.One), "SS");
-
-        if (hoveredIdx == 99)
-        {
-            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-            {
-                _ssLocalStatus = ssMinion.SetMapFlag(zone.TerritoryId, mapId, zone.BossPoint)
-                    ? $"已在地图标记 SS：{bossName} {displayZone} ({zone.BossPoint.X:0.0}, {zone.BossPoint.Y:0.0})"
-                    : "地图标点失败，请稍后重试。";
-            }
-            ImGui.BeginTooltip();
-            ImGui.TextColored(new Vector4(0.86f, 0.68f, 1f, 1f), $"SS 本体 · {bossName} ({zone.BossPoint.X:0.0}, {zone.BossPoint.Y:0.0})");
-            ImGui.TextDisabled("左键点击直接在游戏地图上插旗标点");
-            ImGui.EndTooltip();
-        }
-        else if (hoveredIdx >= 0)
-        {
-            var pt = zone.Points[hoveredIdx];
-            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-            {
-                _ssLocalStatus = ssMinion.SetMapFlag(zone.TerritoryId, mapId, pt)
-                    ? $"已在地图标记 {displayZone} {hoveredIdx + 1}号点 ({pt.X:0.0}, {pt.Y:0.0})"
-                    : "地图标点失败，请稍后重试。";
-            }
-            ImGui.BeginTooltip();
-            ImGui.TextUnformatted($"{displayZone} · {hoveredIdx + 1}号前置点 ({pt.X:0.0}, {pt.Y:0.0})");
-            ImGui.TextDisabled("左键点击直接在游戏地图上插旗标点");
-            ImGui.EndTooltip();
         }
     }
 }

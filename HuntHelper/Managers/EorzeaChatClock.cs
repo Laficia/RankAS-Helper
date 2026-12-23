@@ -26,7 +26,7 @@ internal sealed class EorzeaChatClock : IDisposable
     {
         // Echo also lets a player try /echo ET12：00 privately.
         if (message.IsHandled || (message.LogKind != XivChatType.Echo && !IsPlayerChat(message.LogKind))) return;
-        var text = message.OriginalMessage.ExtractText();
+        var text = message.OriginalMessage.ToDalamudString().TextValue;
         AnnotateLocalTime(message, text);
         if (PublicEtAnnounced != null && message.LogKind is XivChatType.Say or XivChatType.Shout or XivChatType.Yell &&
             EorzeaChatTime.TryReadPublicAnnouncement(text, out var minute) && !ReferenceEquals(message.Message, _lastAnnouncement) &&

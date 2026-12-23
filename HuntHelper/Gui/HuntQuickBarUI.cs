@@ -39,6 +39,7 @@ internal static class HuntQuickBarUI
         bool canTeleport,
         string teleportHint,
         bool canCopyRoute,
+        bool canUndo,
         bool macroBusy,
         HuntMacroLibrary? macroLibrary,
         Action<HuntMacroEntry> onUseMacro,
@@ -48,6 +49,7 @@ internal static class HuntQuickBarUI
         Action onTraffic,
         Action onTransfer,
         Action onCopyRoute,
+        Action onUndo,
         Action onOpenMain,
         Action onCancelMacro)
     {
@@ -156,12 +158,22 @@ internal static class HuntQuickBarUI
                 ImGui.AlignTextToFramePadding();
                 ImGui.TextColored(mutedCol, "暂无存活 A 怪");
             }
-            // Line 2: Next stop + auto-advance hint
+            var nextIsNewMap = next != null && (current == null
+                || current.WorldID != next.WorldID
+                || current.TerritoryID != next.TerritoryID);
+            var showTrafficWait = settings.EnableTrafficMacro && nextIsNewMap;
+
+            // Line 2: Next stop + traffic wait tag + auto-advance hint
             var nextText = next != null
                 ? $"下站：{next.Name}{next.Instance.GetInstanceGlyph()} · {next.MapName}"
                 : "下站：无";
             ImGui.TextColored(mutedCol, nextText);
-            if (infoMaxW >= 320f * scale)
+            if (showTrafficWait)
+            {
+                ImGui.SameLine(0, 6f * scale);
+                Pill("等待", new Vector4(0.88f, 0.50f, 0.14f, 0.92f), Vector4.One, scale);
+            }
+            if (infoMaxW >= (showTrafficWait ? 350f : 320f) * scale)
             {
                 ImGui.SameLine(0, 8f * scale);
                 ImGui.TextColored(mutedCol with { W = mutedCol.W * 0.65f }, "|  击杀后自动切下只");
@@ -178,7 +190,10 @@ internal static class HuntQuickBarUI
                 if (ActionBtn(FontAwesomeIcon.Gem, "传送", "QBATp", current != null && canTeleport, teleportHint, QuickBtnTone.Neutral, mainH, scale, extraPad: 5f))
                     onTeleport();
                 ImGui.SameLine(0, 5f * scale);
-                if (ActionBtn(FontAwesomeIcon.Bullhorn, "下一站", "QBANext", next != null && !macroBusy, "发送下一只 A 怪报点宏", QuickBtnTone.AccentA, mainH, scale, extraPad: 6f))
+                var nextTip = showTrafficWait
+                    ? "换图首只（堵车模式）：发送等待宏"
+                    : "发送下一只 A 怪报点宏";
+                if (ActionBtn(FontAwesomeIcon.Bullhorn, "下一站", "QBANext", next != null && !macroBusy, nextTip, QuickBtnTone.AccentA, mainH, scale, extraPad: 6f))
                     onNext();
                 if (settings.EnableTrafficMacro)
                 {
@@ -195,7 +210,7 @@ internal static class HuntQuickBarUI
                 ImGui.BeginGroup();
                 DrawGroupCaption("工具", toolsW, mutedCol, scale);
                 ImGui.SetCursorPosY(ImGui.GetCursorPosY() + (mainH - smallH) * 0.5f);
-                if (ActionBtn(FontAwesomeIcon.Route, "转站", "QBATransfer", current != null && !macroBusy, "发送转站宏（最近大水晶略微错开）", QuickBtnTone.Neutral, smallH, scale))
+                if (ActionBtn(FontAwesomeIcon.Route, "转站", "QBATransfer", current != null && !macroBusy, "发送转站宏", QuickBtnTone.Neutral, smallH, scale))
                     onTransfer();
                 ImGui.SameLine(0, 4f * scale);
                 if (ActionBtn(FontAwesomeIcon.Copy, "车序", "QBACopy", canCopyRoute, "复制当前 A 车存活车序分享码", QuickBtnTone.Neutral, smallH, scale))
@@ -231,8 +246,8 @@ internal static class HuntQuickBarUI
                 ImGui.SetCursorPosY(ImGui.GetCursorPosY() + 4f * scale);
             }
 
-            DrawMacroDock(settings, saveConfig, macroLibrary, onUseMacro, winPos, winSize, AAccent, scale, "A");
-            DrawContextMenu(settings, windowBgOpacity, setWindowBgOpacity, saveConfig, canCopyRoute, onCopyRoute, onOpenMain, "##QBACtx");
+            var dockRightClick = DrawMacroDock(settings, saveConfig, macroLibrary, onUseMacro, winPos, winSize, AAccent, scale, "A");
+            DrawContextMenu(settings, saveConfig, canUndo, onUndo, null, !dockRightClick, "##QBACtx");
         }
         ImGui.End();
         ImGui.PopStyleVar(5);
@@ -272,7 +287,8 @@ internal static class HuntQuickBarUI
         Action onQueueShout,
         Action onOpenPoints,
         Action onOpenMain,
-        Action onCancelMacro)
+        Action onCancelMacro,
+        Action onEditTrigger)
     {
         if (!settings.ShowQuickBar) return;
         var scale = ImGuiHelpers.GlobalScale;
@@ -364,29 +380,30 @@ internal static class HuntQuickBarUI
                         unset ? chipBg : new Vector4(0.14f, 0.58f, 0.40f, 0.90f),
                         unset ? mutedCol : Vector4.One, scale);
                 }
-                if (!string.IsNullOrWhiteSpace(triggerText) && infoMaxW >= 290f * scale)
-                {
-                    ImGui.SameLine(0, 6f * scale);
-                    ImGui.TextColored(mutedCol, $"触发:{triggerText}");
-                }
             }
             else
             {
                 ImGui.AlignTextToFramePadding();
                 ImGui.TextColored(mutedCol, "暂无存活 S 怪");
             }
-            // Line 2: Next stop + right-click hints
+            // Line 2: Next stop + fixed trigger readout + right-click hints
             var nextText = next != null
                 ? $"下站：{next.WorldName} · {(next.IsEffectivelyPreRecordedPoint ? "[预]" : "")}{next.Name}"
                 : "下站：无";
             ImGui.TextColored(mutedCol, nextText);
-            if (infoMaxW >= 320f * scale)
+            if (!string.IsNullOrWhiteSpace(triggerText))
+            {
+                ImGui.SameLine(0, 8f * scale);
+                ImGui.TextColored(textCol with { W = 0.88f }, $"|  触发：{triggerText}");
+            }
+            else if (infoMaxW >= 320f * scale)
             {
                 ImGui.SameLine(0, 8f * scale);
                 ImGui.TextColored(mutedCol with { W = mutedCol.W * 0.65f }, "|  报时右键设时间 · 推进右键撤回");
             }
             ImGui.EndGroup();
 
+            var ownRightClick = false;
             void DrawSWings(float startX, float y, bool showSeparators)
             {
                 if (showSeparators) DrawVerticalDivider(winPos + new Vector2(startX - 7f * scale, y + 3f * scale), badgeH - 6f * scale, sepCol);
@@ -398,6 +415,7 @@ internal static class HuntQuickBarUI
                     canEditTime ? "左键：发送开怪时间报时\n右键：设置开怪时间" : "需开启 S 车带车模式后设置开怪时间",
                     QuickBtnTone.Neutral, mainH, scale, out var repHovered, extraPad: 5f))
                     onReport();
+                if (repHovered) ownRightClick = true;
                 if (repHovered && canEditTime && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
                     onEditTime();
                 ImGui.SameLine(0, 5f * scale);
@@ -408,6 +426,7 @@ internal static class HuntQuickBarUI
                     canUndo ? "左键：击杀并推进到下一站\n右键：撤回上次推进" : "击杀并推进到下一站",
                     QuickBtnTone.AccentS, mainH, scale, out var advHovered, extraPad: 6f))
                     onAdvance();
+                if (advHovered) ownRightClick = true;
                 if (advHovered && canUndo && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
                     onUndo();
                 ImGui.EndGroup();
@@ -473,8 +492,9 @@ internal static class HuntQuickBarUI
                 ImGui.SetCursorPosY(ImGui.GetCursorPosY() + 4f * scale);
             }
 
-            DrawMacroDock(settings, saveConfig, macroLibrary, onUseMacro, winPos, winSize, SAccent, scale, "S");
-            DrawContextMenu(settings, windowBgOpacity, setWindowBgOpacity, saveConfig, canCopyRoute, onCopyRoute, onOpenMain, "##QBSCtx");
+            var dockRightClick = DrawMacroDock(settings, saveConfig, macroLibrary, onUseMacro, winPos, winSize, SAccent, scale, "S");
+            var editTriggerItem = (current != null && !current.Dead, triggerText.Length > 0 ? "修改触发人" : "添加触发人", onEditTrigger);
+            DrawContextMenu(settings, saveConfig, canUndo, onUndo, editTriggerItem, !ownRightClick && !dockRightClick, "##QBSCtx");
         }
         ImGui.End();
         ImGui.PopStyleVar(5);
@@ -699,7 +719,7 @@ internal static class HuntQuickBarUI
         return clicked;
     }
 
-    private static void DrawMacroDock(
+    private static bool DrawMacroDock(
         HuntTrainSettings settings,
         Action saveConfig,
         HuntMacroLibrary? library,
@@ -713,7 +733,8 @@ internal static class HuntQuickBarUI
         settings.QuickBarMacroIds ??= new();
         var dragging = HuntQuickBarDrag.Active;
         var hasIds = settings.QuickBarMacroIds.Count > 0;
-        if (!hasIds && !dragging) return;
+        if (!hasIds && !dragging) return false;
+        var hoveredChip = false;
 
         var draw = ImGui.GetWindowDrawList();
         var sepPos = ImGui.GetCursorScreenPos();
@@ -739,10 +760,11 @@ internal static class HuntQuickBarUI
                 if (ActionBtn(entry.CopyOnly ? FontAwesomeIcon.Clipboard : FontAwesomeIcon.Bolt, label,
                     $"QBM_{tag}_{id}_{i}", true,
                     $"{entry.Name}\n{(entry.CopyOnly ? "左键复制正文" : "左键发送该预存宏")}\n右键调整顺序或移出",
-                    QuickBtnTone.Neutral, smallH, scale))
+                    QuickBtnTone.Neutral, smallH, scale, out var chipHovered))
                 {
                     onUseMacro(entry);
                 }
+                if (chipHovered) hoveredChip = true;
                 if (ImGui.BeginPopupContextItem($"##QBMM_{tag}_{id}_{i}"))
                 {
                     if (ImGui.MenuItem("左移", enabled: i > 0)) { moveFrom = i; moveTo = i - 1; }
@@ -786,19 +808,24 @@ internal static class HuntQuickBarUI
                 }
             }
         }
+        return hoveredChip;
     }
 
-    private static void DrawContextMenu(HuntTrainSettings settings, float windowBgOpacity, Action<float> setWindowBgOpacity,
-        Action saveConfig, bool canCopyRoute, Action onCopyRoute, Action onOpenMain, string popupId)
+    private static void DrawContextMenu(HuntTrainSettings settings, Action saveConfig,
+        bool canUndo, Action onUndo,
+        (bool Enabled, string Label, Action Action)? triggerItem,
+        bool allowOpenPopup,
+        string popupId)
     {
-        if (!ImGui.BeginPopupContextWindow(popupId, ImGuiPopupFlags.MouseButtonRight | ImGuiPopupFlags.NoOpenOverItems)) return;
-        var bgPct = Math.Clamp((int)MathF.Round(windowBgOpacity * 100f), 15, 100);
-        ImGui.TextUnformatted("窗口底色透明度");
-        ImGui.SetNextItemWidth(160f * ImGuiHelpers.GlobalScale);
-        if (ImGui.SliderInt("##WinBgOpacity", ref bgPct, 15, 100, "%d%%"))
-            setWindowBgOpacity(bgPct / 100f);
-        ImGui.Separator();
-        if (ImGui.MenuItem("复制车序", enabled: canCopyRoute)) onCopyRoute();
+        if (allowOpenPopup && ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows)
+            && !ImGui.IsPopupOpen(string.Empty, ImGuiPopupFlags.AnyPopupId)
+            && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
+        {
+            ImGui.OpenPopup(popupId);
+        }
+        if (!ImGui.BeginPopup(popupId)) return;
+        if (ImGui.MenuItem("撤回", enabled: canUndo)) onUndo();
+        if (triggerItem is { } trigger && ImGui.MenuItem(trigger.Label, enabled: trigger.Enabled)) trigger.Action();
         if (ImGui.MenuItem("恢复默认大小"))
         {
             settings.QuickBarSize = Vector2.Zero;
@@ -806,13 +833,6 @@ internal static class HuntQuickBarUI
             if (popupId.Contains("QBA", StringComparison.Ordinal)) _resetASize = true;
             else _resetSSize = true;
         }
-        if (ImGui.MenuItem("打开主窗口")) onOpenMain();
-        if (settings.QuickBarMacroIds.Count > 0 && ImGui.MenuItem("清空已拖入宏"))
-        {
-            settings.QuickBarMacroIds.Clear();
-            saveConfig();
-        }
-        if (ImGui.MenuItem("关闭快捷悬浮条")) { settings.ShowQuickBar = false; saveConfig(); }
         ImGui.EndPopup();
     }
 }

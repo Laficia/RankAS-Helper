@@ -4,6 +4,7 @@ using Dalamud.Game.Text;
 using Dalamud.Interface;
 using Dalamud.Interface.Components;
 using Dalamud.Plugin.Services;
+using Dalamud.Utility;
 using HuntHelper.Gui.Resource;
 using HuntHelper.Managers.Counters;
 using HuntHelper.Managers.Counters.ARR;
@@ -174,7 +175,7 @@ public unsafe partial class CounterUI : IDisposable
         if (type is not XivChatType.SystemError and not XivChatType.SystemMessage and not XivChatType.Gathering and not XivChatType.Action) return; 
         var counter = _counters.FirstOrDefault(c => c.MapID == _clientState.TerritoryType);
         if (counter == null) return;
-        counter.TryAddFromLogLine(message.OriginalMessage.ToString());
+        counter.TryAddFromLogLine(message.OriginalMessage.ToDalamudString().TextValue);
     }
 
     private void DrawBackgroundToggleButton()

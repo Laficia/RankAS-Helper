@@ -30,7 +30,9 @@ public static class HuntWorldCatalog
         return entries.Where(w => w.WorldId != 0 && w.DataCenterId != 0 &&
                 !string.IsNullOrWhiteSpace(w.Name) && !string.IsNullOrWhiteSpace(w.DataCenterName) &&
                 w.Region == region && (region == 5 ? w.WorldId >= 1000 && !IsUnopened(w.Name) : w.IsPublic))
-            .DistinctBy(w => w.WorldId).OrderBy(w => w.DataCenterId).ThenBy(w => w.WorldId)
+            .DistinctBy(w => w.WorldId)
+            .OrderBy(w => region == 5 ? CnWorldCatalog.GetBearWorldRank(w.Name) : (int)w.DataCenterId)
+            .ThenBy(w => w.WorldId)
             .Select(w => new HuntTrainWorld(w.WorldId, w.Name, w.DataCenterName, 0)).ToList();
     }
 }

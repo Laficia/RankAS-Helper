@@ -226,7 +226,7 @@ public sealed class NestDirectSpotService : IDisposable
             {
                 var c = b.ProgressScore.CompareTo(a.ProgressScore);
                 if (c != 0) return c;
-                c = string.Compare(a.WorldName, b.WorldName, StringComparison.Ordinal);
+                c = CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName);
                 if (c != 0) return c;
                 c = a.Instance.CompareTo(b.Instance);
                 return c != 0 ? c : a.PointId.CompareTo(b.PointId);
@@ -248,8 +248,8 @@ public sealed class NestDirectSpotService : IDisposable
                 .Select(v => new RiftBucketActivePoint(v.Coord.Id, v.Coord.X, v.Coord.Y, v.Stops))
                 .ToList();
 
-            cooling.Sort((a, b) => Nullable.Compare(a.OpensAt, b.OpensAt) is var c && c != 0 ? c : string.Compare(a.WorldName, b.WorldName, StringComparison.Ordinal));
-            unmappedOpen.Sort((a, b) => b.ProgressScore.CompareTo(a.ProgressScore));
+            cooling.Sort((a, b) => Nullable.Compare(a.OpensAt, b.OpensAt) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
+            unmappedOpen.Sort((a, b) => b.ProgressScore.CompareTo(a.ProgressScore) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
 
             return new NarrowRiftBucketSnapshot(
                 now, FormatScope(dcs), timersCached && ptsFromCache, 41f, sPts,
@@ -387,7 +387,7 @@ public sealed class NestDirectSpotService : IDisposable
                         if (c != 0) return c;
                     }
                     c = a.Entry.GreenCount.CompareTo(b.Entry.GreenCount);
-                    return c != 0 ? c : string.Compare(a.Entry.WorldName, b.Entry.WorldName, StringComparison.Ordinal);
+                    return c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.Entry.WorldName, b.Entry.WorldName);
                 });
 
                 var byPid = new Dictionary<int, (AfkSpotPointCoord Coord, List<AfkSpotWorldEntry> Worlds, int MaxPct)>();
@@ -423,7 +423,7 @@ public sealed class NestDirectSpotService : IDisposable
                     .Select(v => new AfkSpotActivePoint(v.Coord.Id, v.Coord.X, v.Coord.Y, v.Worlds))
                     .ToList();
 
-                zoneCooling.Sort((a, b) => a.RemainingSec.CompareTo(b.RemainingSec) is var c && c != 0 ? c : string.Compare(a.WorldName, b.WorldName, StringComparison.Ordinal));
+                zoneCooling.Sort((a, b) => a.RemainingSec.CompareTo(b.RemainingSec) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
 
                 var block = new AfkSpotZoneBlock(hunt, 41f, sPts, activePoints, multiPt,
                     openCount, forcedCount, soonCount, zoneCooling, unmappedOpen);
@@ -570,15 +570,18 @@ public sealed class NestDirectSpotService : IDisposable
             var cooling = allStatuses
                 .Where(r => r.Stage == KirlirgerWorldStage.Cooling)
                 .OrderBy(r => r.OpenAt ?? DateTimeOffset.MaxValue)
+                .ThenBy(r => CnWorldCatalog.GetBearWorldRank(r.WorldName))
                 .ThenBy(r => r.WorldName, StringComparer.Ordinal)
                 .ToList();
             var unmappedOpen = allStatuses
                 .Where(r => r.Stage is KirlirgerWorldStage.Forced or KirlirgerWorldStage.Open && r.GreenPoints.Count == 0)
                 .OrderBy(r => r.Stage).ThenByDescending(r => r.WindowPercent)
+                .ThenBy(r => CnWorldCatalog.GetBearWorldRank(r.WorldName))
                 .ToList();
             var unknown = allStatuses
                 .Where(r => r.Stage == KirlirgerWorldStage.Unknown)
-                .OrderBy(r => r.DataCenter, StringComparer.Ordinal).ThenBy(r => r.WorldName, StringComparer.Ordinal)
+                .OrderBy(r => CnWorldCatalog.GetBearWorldRank(r.WorldName))
+                .ThenBy(r => r.DataCenter, StringComparer.Ordinal).ThenBy(r => r.WorldName, StringComparer.Ordinal)
                 .ToList();
 
             return new KirlirgerSnapshot(now, FormatScope(dcs), 0, nextWindows, dcBlocks,
@@ -624,6 +627,7 @@ public sealed class NestDirectSpotService : IDisposable
         // Prioritize Forced > highest progress Open > Soon so polite Bear cold quota serves the hottest worlds first
         var prioritized = targets
             .OrderByDescending(t => PriorityScore(t, now))
+            .ThenBy(t => CnWorldCatalog.GetBearWorldRank(t.WorldName))
             .ThenBy(t => t.WorldName, StringComparer.Ordinal)
             .ToList();
 

@@ -217,7 +217,7 @@ public partial class HuntTrainUI
             case NativeTrainAction.Move when mob != null && GetMoveProblem(mob).Length == 0:
                 _navigation.TryMoveToHunt(mob); break;
             case NativeTrainAction.Coordinates when mob != null:
-                if (!_isS && _settings.ClickCoordOpensMap) SelectRecordAndOpenMap(index);
+                if (_settings.ClickCoordOpensMap) SelectRecordAndOpenMap(index);
                 else _selectedIndex = index;
                 _macros?.Send(mob, _rankLabel);
                 break;
@@ -410,7 +410,7 @@ public partial class HuntTrainUI
             rows.Add(new("auto-broadcast", "自动播报", NativeFormKind.Check, _settings.ATrainAutoBroadcast.ToString(),
                 Tooltip: "默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在 功能 → 喊话模板 → A 80%播报 修改）；降至 30% 血自动播报下一站。"));
             rows.Add(new("click-coord-map", "点击坐标同时打开地图", NativeFormKind.Check, _settings.ClickCoordOpensMap.ToString(),
-                Tooltip: "默认开启。点击 A 怪行的「坐标」按钮时，与点击怪名一样弹出地图定位。"));
+                Tooltip: "默认开启。点击怪行的「坐标」按钮时，与点击怪名一样弹出游戏地图并标点。"));
         }
         return new(true, Array.Empty<NativeFormChoice>(), rows, "所有修改立即生效并保存", FocusRequest: _nativeSettingsFocusId);
     }
@@ -435,7 +435,7 @@ public partial class HuntTrainUI
                 if (_isS) _config.HuntSDeathMonitoring = on; else _config.HuntDeathMonitoring = on; break;
             case "traffic-mode": if (!_isS) _settings.EnableTrafficMacro = on; else changed = false; break;
             case "auto-broadcast": if (!_isS) _settings.ATrainAutoBroadcast = on; else changed = false; break;
-            case "click-coord-map": if (!_isS) _settings.ClickCoordOpensMap = on; else changed = false; break;
+            case "click-coord-map": _settings.ClickCoordOpensMap = on; break;
             default: changed = false; break;
         }
         if (!changed) return;

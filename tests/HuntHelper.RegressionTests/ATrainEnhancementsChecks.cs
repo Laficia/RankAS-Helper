@@ -193,6 +193,15 @@ internal static class ATrainEnhancementsChecks
         Check(oldCfg.PointMacros.Custom.Single().Text == "/sh 升级后再改<水晶坐标>", "edits after v5 stay untouched");
         Check(oldCfg.ATrainAutoBroadcast == false && oldCfg.ClickCoordOpensMap == true && oldCfg.ShowQuickBar == false,
             "new settings defaults match specification");
+        var quickBarSavedJson = """{"ShowQuickBar": true, "SRankTrain": {"ShowQuickBar": true}}""";
+        var quickBarCfg = JsonConvert.DeserializeObject<Configuration>(quickBarSavedJson)!;
+        Check(!quickBarCfg.ShowQuickBar && !quickBarCfg.SRankTrain.ShowQuickBar,
+            "quick bar never auto-opens on restart even if older config stored true");
+        quickBarCfg.ShowQuickBar = true;
+        quickBarCfg.SRankTrain.ShowQuickBar = true;
+        var reserialized = JsonConvert.SerializeObject(quickBarCfg);
+        Check(!reserialized.Contains("ShowQuickBar", StringComparison.Ordinal),
+            "quick bar open state is session-only and not persisted");
     }
 
     private static void AAllFilterMatchesAndMenu()

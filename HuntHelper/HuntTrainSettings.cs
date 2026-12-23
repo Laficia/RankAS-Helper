@@ -42,6 +42,8 @@ public class HuntTrainSettings
         public bool ATrainAutoBroadcast { get; set; } = false;
         public bool EnableTrafficMacro { get; set; } = false;
         public bool ClickCoordOpensMap { get; set; } = true;
+        // Session-only: never persist or auto-open the quick bar on game/plugin restart.
+        [JsonIgnore]
         public bool ShowQuickBar { get; set; } = false;
         public float WindowBgOpacity { get; set; } = 0.94f;
         public float QuickBarOpacity { get; set; } = 0.88f;

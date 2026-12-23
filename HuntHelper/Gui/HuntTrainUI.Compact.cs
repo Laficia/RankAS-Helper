@@ -409,11 +409,11 @@ public partial class HuntTrainUI
                 _navigation.TryMoveToHunt(mob);
             ImGui.SameLine();
             var coordTip = _isS && HuntHelper.Managers.HuntPointMacroManager.UsesRiftPointMacro(mob, "S")
-                ? "发送狭缝点位宏（预录点位）"
-                : (!_isS && _settings.ClickCoordOpensMap ? "发送点位预设宏（同时打开地图）" : "发送点位预设宏");
+                ? (_settings.ClickCoordOpensMap ? "发送狭缝点位宏（同时打开地图并标点）" : "发送狭缝点位宏（预录点位）")
+                : (_settings.ClickCoordOpensMap ? "发送点位预设宏（同时打开地图并标点）" : "发送点位预设宏");
             if (DrawCompactAction(rowAction, FontAwesomeIcon.MapMarkerAlt, "坐标", buttonSize, !mob.Dead, coordTip, scale))
             {
-                if (!_isS && _settings.ClickCoordOpensMap) SelectRecordAndOpenMap(index);
+                if (_settings.ClickCoordOpensMap) SelectRecordAndOpenMap(index);
                 _macros?.Send(mob, _rankLabel);
             }
             ImGui.TableSetColumnIndex(actionColumn + 1);

@@ -260,11 +260,11 @@ internal static class MacroQueueChecks
         var sheet = System.Text.Json.JsonSerializer.Deserialize<List<HuntWorldCatalogEntry>>(File.ReadAllText(file))!;
         var worlds = HuntWorldCatalog.Select(sheet, 1183, true);
         var catalog = HuntFinderWorldCatalog.ForTriggerThanks(worlds, true);
-        Check(catalog.DataCenters.SequenceEqual(["陆行鸟", "莫古力", "豆豆柴", "猫小胖"]));
-        Check(catalog.DataCenters.Select(dc => catalog.VisibleWorlds(dc).Count).SequenceEqual([8, 8, 5, 7]));
+        Check(catalog.DataCenters.SequenceEqual(["陆行鸟", "猫小胖", "莫古力", "豆豆柴"]));
+        Check(catalog.DataCenters.Select(dc => catalog.VisibleWorlds(dc).Count).SequenceEqual([8, 7, 8, 5]));
         Check(catalog.Worlds.Count == 28 && catalog.Worlds.All(w => ReferenceEquals(worlds.Single(s => s.WorldID == w.WorldID), w)));
         Check(HuntFinderWorldCatalog.ForTriggerThanks(worlds, false).Worlds.Count == 0);
-        Check(HuntFinderWorldCatalog.ForNarrowRift(worlds, true).DataCenters.SequenceEqual(["陆行鸟", "莫古力", "猫小胖", "豆豆柴"]));
+        Check(HuntFinderWorldCatalog.ForNarrowRift(worlds, true).DataCenters.SequenceEqual(["陆行鸟", "猫小胖", "莫古力", "豆豆柴"]));
     }
 
     private static void CustomShouts()

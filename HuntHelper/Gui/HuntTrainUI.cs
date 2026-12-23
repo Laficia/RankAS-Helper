@@ -732,7 +732,7 @@ public partial class HuntTrainUI : IDisposable
                         var clickCoordOpensMap = _settings.ClickCoordOpensMap;
                         if (ImGui.Checkbox("点击坐标同时打开地图", ref clickCoordOpensMap))
                         { _settings.ClickCoordOpensMap = clickCoordOpensMap; changed = true; }
-                        ImGuiUtil.ImGui_HoveredToolTip("默认开启。点击 A 怪行的「坐标」按钮（或悬浮条「A车」徽章）时，与点击怪名一样弹出地图定位。");
+                        ImGuiUtil.ImGui_HoveredToolTip("默认开启。点击 A/S 怪行的「坐标」按钮（或悬浮条发坐标）时，与点击怪名一样弹出游戏地图并标点。");
                         ImGui.EndTable();
                     }
                 }
@@ -957,7 +957,10 @@ public partial class HuntTrainUI : IDisposable
                         _importWorldCatalog = MapHelpers.GetImportableWorlds(_trainManager.CurrentWorldId);
                     var options = _importWorldCatalog.Concat(_trainManager.GetImportWorlds())
                         .Where(w => (!untagged || w.WorldID != 0) && !HuntWorldCatalog.IsUnopened(w.WorldName))
-                        .DistinctBy(w => w.WorldID).OrderBy(w => w.WorldID == 0).ThenBy(w => w.WorldName);
+                        .DistinctBy(w => w.WorldID)
+                        .OrderBy(w => w.WorldID == 0)
+                        .ThenBy(w => CnWorldCatalog.GetBearWorldRank(w.WorldName))
+                        .ThenBy(w => w.WorldName);
                     foreach (var world in options)
                     {
                         var selected = world.WorldID == destination.WorldID;
@@ -1200,12 +1203,21 @@ public partial class HuntTrainUI : IDisposable
             var hp = current != null ? ReadALiveHp?.Invoke(current.TerritoryID, current.MobID) : null;
             var tpHint = current != null ? _automation.GetHuntTeleportProblem(current, true) : "";
 
+            var prevDeadAIdx = -1;
+            var aSearchBefore = curIdx >= 0 ? visible.IndexOf(curIdx) : visible.Count;
+            for (var i = aSearchBefore - 1; i >= 0; i--)
+                if (records[visible[i]].Dead) { prevDeadAIdx = visible[i]; break; }
+            if (prevDeadAIdx < 0)
+                for (var i = visible.Count - 1; i >= 0; i--)
+                    if (records[visible[i]].Dead) { prevDeadAIdx = visible[i]; break; }
+
             HuntQuickBarUI.DrawA(
                 _settings, _config.WindowBgOpacity, v => { _config.WindowBgOpacity = v; _config.Save(); }, _config.Save,
                 current, next, livingPos, living.Count, hp,
                 current != null && tpHint.Length == 0,
                 current != null ? TeleportTooltip(current, tpHint) : "",
                 living.Count > 0,
+                prevDeadAIdx >= 0,
                 _macros is { Busy: true },
                 MacroLibrary,
                 entry => UseQuickBarMacro?.Invoke(entry, current),
@@ -1216,7 +1228,17 @@ public partial class HuntTrainUI : IDisposable
                     _macros?.Send(current, "A");
                 },
                 onTeleport: () => { if (current != null) TeleportRecord(current, _openMap); },
-                onNext: () => { if (next != null) _macros?.Send(next, "A"); },
+                onNext: () =>
+                {
+                    if (next == null) return;
+                    var isFirstInNewMap = current == null
+                        || current.WorldID != next.WorldID
+                        || current.TerritoryID != next.TerritoryID;
+                    if (_settings.EnableTrafficMacro && isFirstInNewMap)
+                        _macros?.SendTrafficMacro(next);
+                    else
+                        _macros?.Send(next, "A");
+                },
                 onTraffic: () =>
                 {
                     var target = next ?? current;
@@ -1228,6 +1250,13 @@ public partial class HuntTrainUI : IDisposable
                     var code = CreateExportCode(AllWorldsSelected ? TrainExportScope.AllServers : TrainExportScope.Server, aliveOnly: true)
                         ?? CreateExportCode(TrainExportScope.Version, aliveOnly: true);
                     if (code != null && CopyExportCode(code)) _trainActionMessage = "已复制 A 车存活车序";
+                },
+                onUndo: () =>
+                {
+                    if (prevDeadAIdx < 0 || prevDeadAIdx >= records.Count) return;
+                    _trainManager.SetDead(records[prevDeadAIdx], false);
+                    _selectedIndex = prevDeadAIdx;
+                    _trainActionMessage = $"已撤回并恢复：{records[prevDeadAIdx].Name}";
                 },
                 onOpenMain: () => { _huntTrainWindowVisible = true; _focusWindowRequested = true; },
                 onCancelMacro: () => _macros?.Cancel());
@@ -1241,6 +1270,7 @@ public partial class HuntTrainUI : IDisposable
         string countdown, triggerText;
         bool canReport, canEditTime, canNext, canThank, canUndo, canCopyRoute;
         int sCurIdx = -1;
+        var prevDeadSIdx = -1;
         if (useLeader && _leader != null)
         {
             sCur = _leader.Current;
@@ -1275,7 +1305,13 @@ public partial class HuntTrainUI : IDisposable
             canEditTime = false;
             canNext = sNext != null;
             canThank = sCur != null && triggerText.Length > 0 && ThankLeader != null;
-            canUndo = false;
+            var sSearchBefore = sCurIdx >= 0 ? visible.IndexOf(sCurIdx) : visible.Count;
+            for (var i = sSearchBefore - 1; i >= 0; i--)
+                if (records[visible[i]].Dead) { prevDeadSIdx = visible[i]; break; }
+            if (prevDeadSIdx < 0)
+                for (var i = visible.Count - 1; i >= 0; i--)
+                    if (records[visible[i]].Dead) { prevDeadSIdx = visible[i]; break; }
+            canUndo = prevDeadSIdx >= 0;
             canCopyRoute = living.Count > 0;
         }
         var queueEst = ReadCurrentQueueEstimate();
@@ -1288,6 +1324,7 @@ public partial class HuntTrainUI : IDisposable
             entry => UseQuickBarMacro?.Invoke(entry, sCur),
             onCurrentCoords: () =>
             {
+                if (sCur != null && _settings.ClickCoordOpensMap) _trainManager.OpenMap(sCur, true);
                 if (useLeader && leaderView != null)
                     DispatchLeader(new(NativeTrainAction.LeaderCoords, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
                 else if (sCur != null)
@@ -1332,6 +1369,12 @@ public partial class HuntTrainUI : IDisposable
             {
                 if (useLeader && leaderView != null)
                     DispatchLeader(new(NativeTrainAction.LeaderUndo, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
+                else if (prevDeadSIdx >= 0 && prevDeadSIdx < records.Count)
+                {
+                    _trainManager.SetDead(records[prevDeadSIdx], false);
+                    _selectedIndex = prevDeadSIdx;
+                    _trainActionMessage = $"已撤回并恢复：{records[prevDeadSIdx].Name}";
+                }
             },
             onCopyRoute: () =>
             {
@@ -1362,7 +1405,11 @@ public partial class HuntTrainUI : IDisposable
             },
             onOpenPoints: ToggleRiftWindow,
             onOpenMain: () => { _huntTrainWindowVisible = true; _focusWindowRequested = true; },
-            onCancelMacro: () => _macros?.Cancel());
+            onCancelMacro: () => _macros?.Cancel(),
+            onEditTrigger: () =>
+            {
+                if (sCur != null && !sCur.Dead) EditTrigger?.Invoke(sCur);
+            });
     }
 
 }

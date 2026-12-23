@@ -235,6 +235,7 @@ public class TrainManager : IDisposable
             .Where(id => _trainsByWorld.TryGetValue(id, out var train) && train.Count > 0)
             .Select(WorldWithCount)
             .OrderBy(w => w.WorldID == 0)
+            .ThenBy(w => CnWorldCatalog.GetBearWorldRank(w.WorldName))
             .ThenBy(w => w.DataCenterName)
             .ThenBy(w => w.WorldName)
             .ToList();
@@ -844,7 +845,7 @@ public class TrainManager : IDisposable
     public List<HuntTrainMob> GetAllTrainRecords(IEnumerable<uint>? worldOrder = null)
     {
         var orderedWorlds = (worldOrder ?? Enumerable.Empty<uint>())
-            .Concat(_trainsByWorld.Keys.OrderBy(id => id)).Distinct();
+            .Concat(_trainsByWorld.Keys.OrderBy(id => CnWorldCatalog.GetBearWorldRank(id)).ThenBy(id => id)).Distinct();
         var records = orderedWorlds.Where(_trainsByWorld.ContainsKey)
             .SelectMany(id => _trainsByWorld[id]).ToList();
         // Until the first manual S reorder, use the existing server tab order.

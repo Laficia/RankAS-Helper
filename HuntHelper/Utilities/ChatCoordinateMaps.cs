@@ -18,12 +18,12 @@ internal sealed class ChatCoordinateMaps(IDataManager data, IClientState client)
         foreach (var map in data.GetExcelSheet<Map>())
         {
             if (!IsUsable(map)) continue;
-            var name = map.PlaceName.ValueNullable?.Name.ExtractText() ?? "";
-            var layer = map.PlaceNameSub.ValueNullable?.Name.ExtractText() ?? "";
+            var name = map.PlaceName.ValueNullable?.Name.ToString() ?? "";
+            var layer = map.PlaceNameSub.ValueNullable?.Name.ToString() ?? "";
             Add(name, map);
             if (name.Length != 0 && layer.Length != 0) Add(name + " " + layer, map);
             var zone = map.TerritoryType.ValueNullable;
-            if (zone?.Map.RowId == map.RowId) Add(zone.Value.PlaceName.ValueNullable?.Name.ExtractText() ?? "", map);
+            if (zone?.Map.RowId == map.RowId) Add(zone.Value.PlaceName.ValueNullable?.Name.ToString() ?? "", map);
         }
         return index;
 
@@ -36,7 +36,7 @@ internal sealed class ChatCoordinateMaps(IDataManager data, IClientState client)
     }
 
     private static bool IsUsable(Map map) =>
-        map.TerritoryType.RowId != 0 && map.SizeFactor != 0 && map.Id.ExtractText() is not ("" or "default/00");
+        map.TerritoryType.RowId != 0 && map.SizeFactor != 0 && map.Id.ToString() is not ("" or "default/00");
 
     internal bool TryGetMap(string? name, float x, float y, out uint territoryId, out uint mapId)
     {

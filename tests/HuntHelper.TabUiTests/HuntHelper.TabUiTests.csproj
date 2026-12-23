@@ -32,6 +32,7 @@
     <Compile Include="..\..\HuntHelper\Utilities\EorzeaChatTime.cs" Link="Production\EorzeaChatTime.cs" />
     <Compile Include="..\..\HuntHelper\Utilities\HuntPointMacroSettings.cs" Link="Production\HuntPointMacroSettings.cs" />
     <Compile Include="..\..\HuntHelper\Gui\HuntPointMacroUI.cs" Link="Production\HuntPointMacroUI.cs" />
+    <Compile Include="..\..\HuntHelper\Utilities\CnWorldCatalog.cs" Link="Production\CnWorldCatalog.cs" />
     <Compile Include="..\..\HuntHelper\Utilities\HuntWorldCatalog.cs" Link="Production\HuntWorldCatalog.cs" />
     <Compile Include="..\..\HuntHelper\Utilities\HuntFinderMapOrder.cs" Link="Production\HuntFinderMapOrder.cs" />
     <Compile Include="..\..\HuntHelper\Utilities\HuntFinderWorldCatalog.cs" Link="Production\HuntFinderWorldCatalog.cs" />

@@ -1,6 +1,4 @@
 using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Textures;
-using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Interface.Utility;
 using HuntHelper.Managers;
 using HuntHelper.Managers.Automation;
@@ -39,7 +37,6 @@ internal sealed partial class NarrowRiftUI : IDisposable
     [
         (uint)PointCenterTab.Rift,
         (uint)PointCenterTab.Afk,
-        (uint)PointCenterTab.Kirlirger,
         (uint)PointCenterTab.SSMinion,
     ];
 
@@ -53,9 +50,7 @@ internal sealed partial class NarrowRiftUI : IDisposable
     private readonly List<(uint Id, Vector2 Min, Vector2 Max)> _tabBounds = new(4);
     private readonly List<uint> _tabOrder = new(4);
 
-    private readonly Dictionary<string, ISharedImmediateTexture?> _gameMapTextures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, uint> _worldNameToId = new(StringComparer.Ordinal);
-    private readonly HashSet<int> _activePointIds = new();
     internal Func<uint, uint, uint, uint, bool>? FocusSTrainRecord { get; set; }
 
     internal NarrowRiftUI(
@@ -120,7 +115,13 @@ internal sealed partial class NarrowRiftUI : IDisposable
     {
         _tabOrder.Clear();
         if (config.PointCenterTabOrder != null)
-            _tabOrder.AddRange(config.PointCenterTabOrder);
+        {
+            foreach (var id in config.PointCenterTabOrder)
+            {
+                if (id == (uint)PointCenterTab.Kirlirger) continue;
+                _tabOrder.Add(id);
+            }
+        }
         WorldTabOrder.SynchronizeUnique(_tabOrder, DefaultTabOrder);
     }
 
@@ -146,7 +147,10 @@ internal sealed partial class NarrowRiftUI : IDisposable
 
     internal void OpenTab(PointCenterTab tab, uint worldId, bool toggleIfSameOpen = false)
     {
-        if (_open && toggleIfSameOpen && _activeTab == tab)
+        var selectKirl = tab == PointCenterTab.Kirlirger;
+        if (selectKirl) tab = PointCenterTab.Afk;
+
+        if (_open && toggleIfSameOpen && _activeTab == tab && (!selectKirl || _afkSelectedHuntKey == KirlirgerHuntKey))
         {
             CloseWindow();
             return;
@@ -157,6 +161,13 @@ internal sealed partial class NarrowRiftUI : IDisposable
         _openedBySSAlert = false;
         var tabChanged = !wasOpen || _activeTab != tab;
         _activeTab = tab;
+        if (selectKirl)
+        {
+            _afkSelectedHuntKey = KirlirgerHuntKey;
+            _afkAutoPickedZone = true;
+            _afkSelectedKey = null;
+            _afkResetScroll = true;
+        }
         if (tabChanged) _resizeForTab = tab;
 
         if (!wasOpen) OnWindowOpened(worldId);
@@ -221,9 +232,6 @@ internal sealed partial class NarrowRiftUI : IDisposable
         else if (tab == PointCenterTab.Afk)
         {
             EnsureAfkFresh();
-        }
-        else if (tab == PointCenterTab.Kirlirger)
-        {
             EnsureKirlirgerFresh();
         }
         else if (tab == PointCenterTab.SSMinion)
@@ -265,11 +273,11 @@ internal sealed partial class NarrowRiftUI : IDisposable
         using var surface = TrainTheme.NativeSurface(scale);
         using var polish = TrainTheme.Polish(scale);
 
-        var minSize = new Vector2(680f * scale, 520f * scale);
+        var minSize = new Vector2(560f * scale, 440f * scale);
         var maxSize = Vector2.Max(minSize, viewport.WorkSize - new Vector2(36f * scale));
         ImGui.SetNextWindowSizeConstraints(minSize, maxSize);
 
-        var desiredSize = new Vector2(860f * scale, 640f * scale);
+        var desiredSize = new Vector2(760f * scale, 580f * scale);
         desiredSize = Vector2.Clamp(desiredSize, minSize, maxSize);
 
         if (_lastSize == Vector2.Zero)
@@ -308,9 +316,6 @@ internal sealed partial class NarrowRiftUI : IDisposable
                 case PointCenterTab.Afk:
                     DrawAfkTab(scale);
                     break;
-                case PointCenterTab.Kirlirger:
-                    DrawKirlirgerTab(scale);
-                    break;
                 case PointCenterTab.SSMinion:
                     DrawSSMinionTab(scale);
                     break;
@@ -343,7 +348,6 @@ internal sealed partial class NarrowRiftUI : IDisposable
             {
                 PointCenterTab.Rift => "狭缝点位###PCTab0",
                 PointCenterTab.Afk => "挂机点位###PCTab1",
-                PointCenterTab.Kirlirger => "奥山奇里格###PCTab2",
                 _ => $"{ssLabel}###PCTab3",
             };
 
@@ -490,19 +494,39 @@ internal sealed partial class NarrowRiftUI : IDisposable
         ? new Vector4(0.62f, 0.64f, 0.68f, 0.65f)
         : TrainTheme.Color(ImGuiCol.Border) with { W = MathF.Max(TrainTheme.Color(ImGuiCol.Border).W, 0.38f) };
 
+    private static Vector4 RowAltBgColor => IsLightTheme
+        ? new Vector4(0.91f, 0.93f, 0.96f, 0.72f)
+        : new Vector4(1f, 1f, 1f, 0.032f);
+
+    private static Vector4 RowHoverBgColor => IsLightTheme
+        ? new Vector4(0.84f, 0.90f, 0.98f, 0.85f)
+        : TrainTheme.Color(ImGuiCol.HeaderHovered) with { W = 0.28f };
+
+    private static Vector4 RowHairlineColor => IsLightTheme
+        ? new Vector4(0.78f, 0.81f, 0.86f, 0.65f)
+        : new Vector4(1f, 1f, 1f, 0.075f);
+
+    private static Vector4 PointHeaderTint(bool multiWorld) => multiWorld
+        ? (IsLightTheme ? new Vector4(0.90f, 0.97f, 0.93f, 0.96f) : new Vector4(0.10f, 0.24f, 0.17f, 0.72f))
+        : (IsLightTheme ? new Vector4(0.93f, 0.95f, 0.98f, 0.96f) : new Vector4(0.14f, 0.17f, 0.22f, 0.62f));
+
+    private static Vector4 MultiPointRowBg => IsLightTheme
+        ? new Vector4(1.00f, 0.94f, 0.82f, 0.92f)
+        : new Vector4(0.36f, 0.22f, 0.07f, 0.48f);
+
     private readonly Dictionary<uint, float> _autoCardHeights = new();
     private uint _activeAutoCardKey;
     private float _activeAutoCardScale = 1f;
 
     /// <summary>
     /// Bordered card child window that measures its exact rendered content height each frame
-    /// keyed by ImGui.GetID(id) (which includes the active PushID scope) so every card fits
-    /// snugly with zero clipping and zero excess padding at any font size or DPI scale.
-    /// Pair with <see cref="EndAutoHeightCard"/>.
+    /// keyed by ImGui.GetID(id) so every card fits snugly with zero clipping and zero excess padding.
+    /// Supports an optional top semantic accent bar matching the MagicBucket minimal-linear template.
     /// </summary>
-    private bool BeginAutoHeightCard(string id, float scale, Vector4? bgColor = null, Vector4? borderColor = null)
+    private bool BeginAutoHeightCard(string id, float scale, Vector4? bgColor = null, Vector4? borderColor = null,
+        Vector4? topAccent = null, float width = -1f)
     {
-        var padY = 7f * scale;
+        var padY = 6f * scale;
         var style = ImGui.GetStyle();
         var fallbackH = padY * 2f + ImGui.GetFrameHeight() * 2.4f + style.ItemSpacing.Y * 3f + 8f * scale;
         var key = ImGui.GetID(id);
@@ -514,16 +538,25 @@ internal sealed partial class NarrowRiftUI : IDisposable
         ImGui.PushStyleColor(ImGuiCol.ChildBg, bgColor ?? CardBgColor);
         ImGui.PushStyleColor(ImGuiCol.Border, borderColor ?? CardBorderColor);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(9f * scale, padY));
-        return ImGui.BeginChild(id, new Vector2(-1, h), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        var visible = ImGui.BeginChild(id, new Vector2(width, h), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        if (visible && topAccent is { } accent)
+        {
+            var winPos = ImGui.GetWindowPos();
+            var winW = ImGui.GetWindowSize().X;
+            ImGui.GetWindowDrawList().AddRectFilled(
+                new Vector2(winPos.X + 1f, winPos.Y),
+                new Vector2(winPos.X + winW - 1f, winPos.Y + 2.5f * scale),
+                ImGui.GetColorU32(accent), 2f * scale, ImDrawFlags.RoundCornersTop);
+        }
+        return visible;
     }
 
     private void EndAutoHeightCard()
     {
         if (_activeAutoCardKey != 0)
         {
-            var padY = 7f * _activeAutoCardScale;
+            var padY = 6f * _activeAutoCardScale;
             var style = ImGui.GetStyle();
-            // ImGui.GetCursorPosY() includes top WindowPadding and trailing ItemSpacing.Y after the last item.
             var needed = ImGui.GetCursorPosY() - style.ItemSpacing.Y + padY + 4f * _activeAutoCardScale;
             if (needed > 24f && float.IsFinite(needed))
                 _autoCardHeights[_activeAutoCardKey] = MathF.Ceiling(needed);
@@ -533,6 +566,150 @@ internal sealed partial class NarrowRiftUI : IDisposable
         ImGui.PopStyleVar();
         ImGui.PopStyleColor(2);
     }
+
+    /// <summary>
+    /// Draws a MagicBucket-style minimal-linear row backdrop (alternating tint, 3px left semantic stripe,
+    /// bottom 1px hairline) and optional full-width hover/click target for popping open the game map.
+    /// </summary>
+    private static bool DrawLinearRowBackdrop(string id, int rowIndex, float width, float height, Vector4 stripeColor,
+        float scale, bool warnHighlight = false, bool clickable = false, string? tooltip = null)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var max = pos + new Vector2(width, height);
+        var draw = ImGui.GetWindowDrawList();
+
+        var clicked = false;
+        var hovered = false;
+        if (clickable)
+        {
+            clicked = ImGui.InvisibleButton(id, new Vector2(width, height));
+            hovered = ImGui.IsItemHovered();
+            if (hovered && !string.IsNullOrEmpty(tooltip)) ImGui.SetTooltip(tooltip);
+        }
+
+        if (warnHighlight)
+            draw.AddRectFilled(pos, max, ImGui.GetColorU32(MultiPointRowBg), 3f * scale);
+        else if (hovered)
+            draw.AddRectFilled(pos, max, ImGui.GetColorU32(RowHoverBgColor), 3f * scale);
+        else if (rowIndex % 2 == 1)
+            draw.AddRectFilled(pos, max, ImGui.GetColorU32(RowAltBgColor), 3f * scale);
+
+        draw.AddRectFilled(
+            new Vector2(pos.X, pos.Y + 3f * scale),
+            new Vector2(pos.X + 3f * scale, max.Y - 3f * scale),
+            ImGui.GetColorU32(stripeColor), 1.5f * scale);
+
+        if (rowIndex >= 0)
+            draw.AddLine(new Vector2(pos.X + 6f * scale, max.Y), new Vector2(max.X - 4f * scale, max.Y),
+                ImGui.GetColorU32(RowHairlineColor), 1f);
+
+        ImGui.SetCursorScreenPos(pos);
+        return clicked;
+    }
+
+    /// <summary>
+    /// Draws a clickable point-card header strip: green circular #ID dot, bold (X, Y) coords,
+    /// optional "×N服共用" pill, and clicking anywhere on the left label pops open the game map with a flag.
+    /// </summary>
+    private static bool DrawPointHeaderLeft(string id, int pointId, float x, float y, int worldCount,
+        float maxLeftWidth, Vector4 dotColor, float scale, string? subtitle = null)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var lineH = MathF.Max(ImGui.GetFrameHeight(), 22f * scale);
+        var draw = ImGui.GetWindowDrawList();
+
+        var clicked = ImGui.InvisibleButton(id, new Vector2(MathF.Max(40f * scale, maxLeftWidth), lineH));
+        var hovered = ImGui.IsItemHovered();
+        if (hovered)
+        {
+            draw.AddRectFilled(pos, pos + new Vector2(MathF.Max(40f * scale, maxLeftWidth), lineH),
+                ImGui.GetColorU32(RowHoverBgColor), 4f * scale);
+            ImGui.SetTooltip($"点击弹出游戏地图并在 #{pointId} ({x:0.00}, {y:0.00}) 插红旗");
+        }
+
+        var r = 8.4f * scale;
+        var cy = pos.Y + lineH * 0.5f;
+        var cx = pos.X + r + 2f * scale;
+        draw.AddCircleFilled(new Vector2(cx, cy), r, ImGui.GetColorU32(dotColor));
+        draw.AddCircle(new Vector2(cx, cy), r, ImGui.GetColorU32(Vector4.One), 0, 1.2f * scale);
+        var idStr = pointId.ToString();
+        var idSz = ImGui.CalcTextSize(idStr);
+        draw.AddText(new Vector2(cx - idSz.X * 0.5f, cy - idSz.Y * 0.5f), ImGui.GetColorU32(Vector4.One), idStr);
+
+        var tx = cx + r + 6f * scale;
+        var coordText = string.IsNullOrEmpty(subtitle) ? $"({x:0.00}, {y:0.00})" : $"{subtitle} ({x:0.00}, {y:0.00})";
+        var coordSz = ImGui.CalcTextSize(coordText);
+        var coordCol = IsLightTheme ? new Vector4(0.10f, 0.14f, 0.20f, 1f) : Vector4.One;
+        draw.AddText(new Vector2(tx, cy - coordSz.Y * 0.5f), ImGui.GetColorU32(coordCol), coordText);
+        tx += coordSz.X + 6f * scale;
+
+        if (worldCount >= 2 && tx + 54f * scale < pos.X + maxLeftWidth)
+        {
+            var tag = $"×{worldCount}服共用";
+            var tagSz = ImGui.CalcTextSize(tag);
+            var pad = new Vector2(5f, 1.5f) * scale;
+            var box = tagSz + pad * 2f;
+            var bMin = new Vector2(tx, cy - box.Y * 0.5f);
+            var bBg = IsLightTheme ? new Vector4(0.86f, 0.99f, 0.91f, 1f) : new Vector4(0.10f, 0.36f, 0.22f, 0.90f);
+            var bFg = IsLightTheme ? new Vector4(0.08f, 0.50f, 0.24f, 1f) : new Vector4(0.56f, 0.96f, 0.72f, 1f);
+            draw.AddRectFilled(bMin, bMin + box, ImGui.GetColorU32(bBg), 3.5f * scale);
+            draw.AddText(bMin + pad, ImGui.GetColorU32(bFg), tag);
+        }
+
+        ImGui.SetCursorScreenPos(pos);
+        ImGui.Dummy(new Vector2(MathF.Max(40f * scale, maxLeftWidth), lineH));
+        return clicked;
+    }
+
+    /// <summary>
+    /// Draws a crisp thin progress bar + percentage label inspired by the MagicBucket triggerable card.
+    /// </summary>
+    private static void DrawThinSlotBar(float fraction, string label, Vector4 accent, float barW, float totalW, float scale)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var h = MathF.Max(ImGui.GetTextLineHeight() + 2f * scale, 18f * scale);
+        var draw = ImGui.GetWindowDrawList();
+        var cy = pos.Y + h * 0.5f;
+
+        var trackBg = IsLightTheme ? new Vector4(0.86f, 0.89f, 0.93f, 0.95f) : new Vector4(0.16f, 0.19f, 0.24f, 0.90f);
+        var barH = 5.5f * scale;
+        var bMin = new Vector2(pos.X, cy - barH * 0.5f);
+        var bMax = new Vector2(pos.X + barW, cy + barH * 0.5f);
+        draw.AddRectFilled(bMin, bMax, ImGui.GetColorU32(trackBg), barH * 0.5f);
+
+        var f = Math.Clamp(fraction, 0f, 1f);
+        if (f > 0.005f)
+            draw.AddRectFilled(bMin, new Vector2(bMin.X + MathF.Max(barH, barW * f), bMax.Y), ImGui.GetColorU32(accent), barH * 0.5f);
+
+        var txtSz = ImGui.CalcTextSize(label);
+        draw.AddText(new Vector2(pos.X + barW + 6f * scale, cy - txtSz.Y * 0.5f), ImGui.GetColorU32(accent), label);
+        ImGui.Dummy(new Vector2(MathF.Max(totalW, barW + 6f * scale + txtSz.X), h));
+    }
+
+    private static void DrawMultiPointStrip(string summary, string tooltip, float scale)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var availW = ImGui.GetContentRegionAvail().X;
+        var h = 28f * scale;
+        var max = pos + new Vector2(availW, h);
+        var draw = ImGui.GetWindowDrawList();
+        var bg = IsLightTheme ? new Vector4(1.00f, 0.95f, 0.84f, 0.96f) : new Vector4(0.32f, 0.21f, 0.08f, 0.72f);
+        var border = new Vector4(0.88f, 0.56f, 0.16f, 0.82f);
+        var ink = IsLightTheme ? new Vector4(0.62f, 0.30f, 0.04f, 1f) : new Vector4(1.00f, 0.82f, 0.42f, 1f);
+
+        draw.AddRectFilled(pos, max, ImGui.GetColorU32(bg), 5f * scale);
+        draw.AddRect(pos, max, ImGui.GetColorU32(border), 5f * scale, ImDrawFlags.None, 1f);
+        draw.AddRectFilled(new Vector2(pos.X + 1.5f, pos.Y + 5f * scale), new Vector2(pos.X + 4.5f * scale, max.Y - 5f * scale),
+            ImGui.GetColorU32(border), 2f * scale);
+
+        var textY = pos.Y + (h - ImGui.GetTextLineHeight()) * 0.5f;
+        draw.AddText(new Vector2(pos.X + 12f * scale, textY), ImGui.GetColorU32(ink), summary);
+        ImGui.InvisibleButton("##MultiPtStrip", new Vector2(availW, h));
+        if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(tooltip)) ImGui.SetTooltip(tooltip);
+    }
+
+    private static bool ShouldUseTwoColumns(float availW, int count, float scale) =>
+        count >= 2 && availW >= 700f * scale;
 
     private static readonly Vector4 CoolingAccentColor = new(0.36f, 0.58f, 0.84f, 1f);
     private static readonly Vector4 CoolingBadgeBgColor = new(0.28f, 0.44f, 0.66f, 0.88f);
@@ -619,41 +796,6 @@ internal sealed partial class NarrowRiftUI : IDisposable
         return clicked;
     }
 
-    private static Vector2 SpotToScreen(Vector2 origin, float side, float gridDim, float x, float y) =>
-        origin + new Vector2((x - 1f) / gridDim * side, (y - 1f) / gridDim * side);
-
-    private (Vector2 Origin, ImDrawListPtr Draw, bool Hovered, Vector2 Mouse) BeginSpotMapCanvas(
-        string canvasId, uint territoryId, float side, float gridDim, float scale)
-    {
-        var origin = ImGui.GetCursorScreenPos();
-        var size = new Vector2(side, side);
-        var draw = ImGui.GetWindowDrawList();
-        var wrap = TryGetMapTexture(territoryId);
-        if (wrap != null)
-            draw.AddImageRounded(wrap.Handle, origin, origin + size, Vector2.Zero, Vector2.One, 0xFFFFFFFF, 6f * scale);
-        else
-            DrawFallbackMapGrid(draw, origin, size, gridDim, scale);
-        draw.AddRect(origin, origin + size, ImGui.GetColorU32(CardBorderColor), 6f * scale, ImDrawFlags.None, 1.2f);
-        ImGui.InvisibleButton(canvasId, size);
-        return (origin, draw, ImGui.IsItemHovered(), ImGui.GetMousePos());
-    }
-
-    private void DrawInactiveCandidateDots(
-        ImDrawListPtr draw, Vector2 origin, float side, float gridDim,
-        IReadOnlyList<AfkSpotPointCoord> allPoints, float scale)
-    {
-        var inactiveFill = ImGui.GetColorU32(new Vector4(0.18f, 0.22f, 0.28f, 0.42f));
-        var inactiveRing = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.35f));
-        for (int i = 0; i < allPoints.Count; i++)
-        {
-            var pt = allPoints[i];
-            if (_activePointIds.Contains(pt.Id)) continue;
-            var c = SpotToScreen(origin, side, gridDim, pt.X, pt.Y);
-            draw.AddCircleFilled(c, 3.2f * scale, inactiveFill);
-            draw.AddCircle(c, 3.2f * scale, inactiveRing, 0, 1f);
-        }
-    }
-
     private static Vector4 DcBadgeColor(string dc) => dc switch
     {
         "豆豆柴" => new Vector4(0.06f, 0.54f, 0.80f, 1f),
@@ -722,41 +864,6 @@ internal sealed partial class NarrowRiftUI : IDisposable
         if (f > 0.001f)
             draw.AddRectFilled(pos, new Vector2(pos.X + avail * f, max.Y), ImGui.GetColorU32(accent), height * 0.5f);
         ImGui.Dummy(new Vector2(avail, height));
-    }
-
-    private IDalamudTextureWrap? TryGetMapTexture(uint territoryId)
-    {
-        var (_, _, texPath) = ssMinion.GetZoneMeta(territoryId);
-        if (!string.IsNullOrWhiteSpace(texPath))
-        {
-            if (!_gameMapTextures.TryGetValue(texPath, out var shared))
-            {
-                try { shared = Plugin.TextureProvider.GetFromGame(texPath); }
-                catch { shared = null; }
-                _gameMapTextures[texPath] = shared;
-            }
-            var wrap = shared?.GetWrapOrDefault();
-            if (wrap != null) return wrap;
-        }
-        return automation.GetPreviewMapImage(territoryId);
-    }
-
-    private static void DrawFallbackMapGrid(ImDrawListPtr draw, Vector2 min, Vector2 size, float gridDim, float scale)
-    {
-        var bg = IsLightTheme ? new Vector4(0.92f, 0.90f, 0.84f, 1f) : new Vector4(0.12f, 0.14f, 0.18f, 1f);
-        var line = IsLightTheme ? new Vector4(0.74f, 0.71f, 0.64f, 0.55f) : new Vector4(0.28f, 0.32f, 0.40f, 0.45f);
-        var textCol = IsLightTheme ? new Vector4(0.45f, 0.42f, 0.36f, 0.85f) : new Vector4(0.55f, 0.60f, 0.70f, 0.75f);
-        draw.AddRectFilled(min, min + size, ImGui.GetColorU32(bg), 6f * scale);
-        for (int g = 5; g < gridDim; g += 5)
-        {
-            var t = (g - 1f) / gridDim;
-            var x = min.X + t * size.X;
-            var y = min.Y + t * size.Y;
-            draw.AddLine(new Vector2(x, min.Y), new Vector2(x, min.Y + size.Y), ImGui.GetColorU32(line), 1f);
-            draw.AddLine(new Vector2(min.X, y), new Vector2(min.X + size.X, y), ImGui.GetColorU32(line), 1f);
-            draw.AddText(new Vector2(x + 2f, min.Y + 2f), ImGui.GetColorU32(textCol), g.ToString());
-            draw.AddText(new Vector2(min.X + 2f, y + 2f), ImGui.GetColorU32(textCol), g.ToString());
-        }
     }
 
     private uint TryResolveWorldId(string worldName)

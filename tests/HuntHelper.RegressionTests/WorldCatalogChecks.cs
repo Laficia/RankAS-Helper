@@ -20,7 +20,7 @@ internal static class WorldCatalogChecks
     private static void China()
     {
         var rows=Rows();var worlds=HuntWorldCatalog.Select(rows,1183,true);
-        Check(worlds.Count==28 && worlds.Select(w=>w.DataCenterName).Distinct().SequenceEqual(new[]{"陆行鸟","莫古力","猫小胖","豆豆柴"}));
+        Check(worlds.Count==28 && worlds.Select(w=>w.DataCenterName).Distinct().SequenceEqual(new[]{"陆行鸟","猫小胖","莫古力","豆豆柴"}));
         Check(worlds.Count(w=>w.DataCenterName=="豆豆柴")==5 && worlds.All(w=>!rows.Single(r=>r.WorldId==w.WorldID).IsPublic));
         Check(worlds.All(w => w.WorldID != 1200 && w.WorldName != "亚马乌罗提"));
     }
@@ -66,7 +66,7 @@ internal static class WorldCatalogChecks
         var live = HuntWorldCatalog.Select(merged, 1183, false, out var chineseRegion);
         var finder = new HuntFinderWorldCatalog(live, chineseRegion);
         Check(chineseRegion && live.All(w => w.DataCenterName == "陆行鸟"));
-        Check(finder.DataCenters.SequenceEqual(new[] { "陆行鸟", "莫古力", "猫小胖", "豆豆柴" }));
+        Check(finder.DataCenters.SequenceEqual(new[] { "陆行鸟", "猫小胖", "莫古力", "豆豆柴" }));
         Check(finder.VisibleWorlds("").Select(w => w.WorldID).SequenceEqual(original.Select(w => w.WorldID)));
         foreach (var group in finder.DataCenters)
         {

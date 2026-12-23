@@ -12,12 +12,13 @@ namespace HuntHelper.Gui;
 
 internal sealed partial class NarrowRiftUI
 {
+    private enum RiftSortMode { ProgressDesc, ProgressAsc, WorldAsc, WorldDesc, Custom }
+
     private HuntFinderWorldCatalog catalog = HuntFinderWorldCatalog.Empty;
     private string group = "";
     private bool resetRouteScroll;
     private bool _riftMapMode;
-    private int? _riftSelectedPointId;
-    private bool? _riftSortDescending = true;
+    private RiftSortMode _riftSortMode = RiftSortMode.ProgressDesc;
     private bool _riftCoolingExpanded = true;
     private NarrowRiftBucketSnapshot? _riftSnapshot;
     private Task<NarrowRiftBucketSnapshot>? _riftTask;
@@ -87,29 +88,43 @@ internal sealed partial class NarrowRiftUI
         var allKeys = _riftSnapshot.OpenStops.Select(s => s.RowKey).ToHashSet(StringComparer.Ordinal);
         _riftHiddenKeys.RemoveWhere(k => !allKeys.Contains(k));
 
-        if (_riftSortDescending.HasValue)
+        if (_riftSortMode != RiftSortMode.Custom)
         {
             _riftCustomOrder.Clear();
-            var sorted = SortStops(_riftSnapshot.OpenStops, _riftSortDescending.Value);
+            var sorted = SortStops(_riftSnapshot.OpenStops, _riftSortMode);
             foreach (var s in sorted) _riftCustomOrder.Add(s.RowKey);
             return;
         }
 
-        // Preserve user's dragged order; append any newly opened stops sorted by progress descending
+        // Preserve user's dragged order; append any newly opened stops sorted by Bear world order then progress
         _riftCustomOrder.RemoveAll(k => !allKeys.Contains(k));
         var present = _riftCustomOrder.ToHashSet(StringComparer.Ordinal);
-        foreach (var s in _riftSnapshot.OpenStops)
+        foreach (var s in SortStops(_riftSnapshot.OpenStops, RiftSortMode.ProgressDesc))
             if (present.Add(s.RowKey)) _riftCustomOrder.Add(s.RowKey);
     }
 
-    private static List<RiftBucketStopRow> SortStops(IReadOnlyList<RiftBucketStopRow> source, bool descending)
+    private static List<RiftBucketStopRow> SortStops(IReadOnlyList<RiftBucketStopRow> source, RiftSortMode mode)
     {
         var list = source.ToList();
         list.Sort((a, b) =>
         {
-            var c = descending ? b.ProgressScore.CompareTo(a.ProgressScore) : a.ProgressScore.CompareTo(b.ProgressScore);
+            int c = mode switch
+            {
+                RiftSortMode.ProgressAsc => a.ProgressScore.CompareTo(b.ProgressScore),
+                RiftSortMode.WorldAsc => CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName),
+                RiftSortMode.WorldDesc => CnWorldCatalog.CompareBearWorldOrder(b.WorldName, a.WorldName),
+                _ => b.ProgressScore.CompareTo(a.ProgressScore),
+            };
             if (c != 0) return c;
-            c = string.Compare(a.WorldName, b.WorldName, StringComparison.Ordinal);
+            if (mode is RiftSortMode.WorldAsc or RiftSortMode.WorldDesc)
+            {
+                c = a.Instance.CompareTo(b.Instance);
+                if (c != 0) return c;
+                c = b.ProgressScore.CompareTo(a.ProgressScore);
+                if (c != 0) return c;
+                return a.PointId.CompareTo(b.PointId);
+            }
+            c = CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName);
             if (c != 0) return c;
             c = a.Instance.CompareTo(b.Instance);
             return c != 0 ? c : a.PointId.CompareTo(b.PointId);
@@ -175,7 +190,7 @@ internal sealed partial class NarrowRiftUI
         // Right controls: [车序列表] [点位地图] + DC Combo + Refresh + stamp
         var pad2 = ImGui.GetStyle().FramePadding.X * 2f;
         var listLbl = "车序列表";
-        var mapLbl = "点位地图";
+        var mapLbl = "按点位";
         var listBtnW = ImGui.CalcTextSize(listLbl).X + pad2 + 4f * scale;
         var mapBtnW = ImGui.CalcTextSize(mapLbl).X + pad2 + 4f * scale;
         var dcComboW = 86f * scale;
@@ -193,10 +208,7 @@ internal sealed partial class NarrowRiftUI
             _riftMapMode = false;
         ImGui.SameLine(0, 4f * scale);
         if (new TrainTheme(_riftMapMode ? TrainButtonTone.Accent : TrainButtonTone.Neutral).Button(mapLbl, new Vector2(mapBtnW, 0)))
-        {
             _riftMapMode = true;
-            _riftSelectedPointId = null;
-        }
         ImGui.SameLine(0, 6f * scale);
 
         ImGui.SetNextItemWidth(dcComboW);
@@ -329,7 +341,6 @@ internal sealed partial class NarrowRiftUI
         config.PointCenterDcInitialized = true;
         config.Save();
         resetRouteScroll = true;
-        _riftSelectedPointId = null;
         routeDrag.Cancel();
         status = "";
         RequestRiftFetch(forceRefresh: false);
@@ -347,7 +358,7 @@ internal sealed partial class NarrowRiftUI
         var mainBudget = MathF.Max(110f * scale, sectionHeight - coolingReserve - (hasCooling ? 6f * scale : 0f));
 
         TrainTheme.DrawSectionHeader($"可踩车序 ({_riftVisible.Count})", scale,
-            _riftVisible.Count > 0 ? "长按行拖动 · 点击「触发进度」按概率排序" : "");
+            _riftVisible.Count > 0 ? "长按行拖动 · 点「服务器」按熊站排 · 点「触发进度」按概率排" : "");
 
         var footerBarH = ImGui.GetFrameHeight() + 6f * scale;
         var tableHeight = MathF.Max(76f * scale, mainBudget - ImGui.GetTextLineHeightWithSpacing() - footerBarH);
@@ -398,11 +409,11 @@ internal sealed partial class NarrowRiftUI
 
                 ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
                 ImGui.TableSetColumnIndex(0);
-                ImGui.TableHeader("服务器");
+                DrawRiftSortHeader("服务器", isWorldHeader: true);
                 ImGui.TableSetColumnIndex(1);
                 ImGui.TableHeader("坐标");
                 ImGui.TableSetColumnIndex(2);
-                DrawSortableProgressHeader(scale);
+                DrawRiftSortHeader("触发进度", isWorldHeader: false);
                 ImGui.TableSetColumnIndex(3);
                 ImGui.TableHeader("操作");
 
@@ -415,7 +426,13 @@ internal sealed partial class NarrowRiftUI
 
                     ImGui.PushID(stop.RowKey);
 
-                    // Column 0: DC badge + World (no "无分线"; show 1/2/3 only when multi-instance)
+                    // Column 0: 3px semantic stripe + DC badge + World (no "无分线"; show 1/2/3 only when multi-instance)
+                    var rowStripe = ProgressColor(stop.Percent, stop.Stage == RiftBucketStage.Forced);
+                    var cellPos = ImGui.GetCursorScreenPos();
+                    ImGui.GetWindowDrawList().AddRectFilled(
+                        new Vector2(cellPos.X - ImGui.GetStyle().CellPadding.X + 1f, cellPos.Y + 3f * scale),
+                        new Vector2(cellPos.X - ImGui.GetStyle().CellPadding.X + 4f * scale, cellPos.Y + rowHeight - 3f * scale),
+                        ImGui.GetColorU32(rowStripe), 1.5f * scale);
                     DrawBadge(AfkSpotClient.DcShortBadge(stop.DataCenter), DcBadgeColor(stop.DataCenter), Vector4.One, scale);
                     ImGui.SameLine(0, 5f * scale);
                     ImGui.AlignTextToFramePadding();
@@ -423,14 +440,40 @@ internal sealed partial class NarrowRiftUI
                     var rowLabel = $"{i + 1}. {FormatWorldLine(stop.WorldName, stop.Instance)}" +
                                    (stop.GreenCount >= 2 ? $" [{stop.GreenCount}点]" : "");
                     if (routeDrag.Selectable(stop, rowLabel, isSelected))
+                    {
                         _riftSelectedKey = stop.RowKey;
+                        status = ssMinion.SetMapFlag(NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId, new Vector2(stop.X, stop.Y))
+                            ? $"已弹出地图并标记狭缝：{FormatWorldLine(stop.WorldName, stop.Instance)} 天外天垓 ({stop.X:0.00}, {stop.Y:0.00})"
+                            : "地图标点失败，请稍后重试。";
+                    }
                     if (!routeDrag.Dragging && ImGui.IsItemHovered())
                         DrawRiftStopTooltip(stop, now);
+                    if (ImGui.BeginPopupContextItem("##RiftRowCtx"))
+                    {
+                        if (ImGui.MenuItem("弹出地图标点"))
+                            status = ssMinion.SetMapFlag(NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId, new Vector2(stop.X, stop.Y))
+                                ? $"已弹出地图并标记狭缝：{FormatWorldLine(stop.WorldName, stop.Instance)} 天外天垓 ({stop.X:0.00}, {stop.Y:0.00})"
+                                : "地图标点失败，请稍后重试。";
+                        if (ImGui.MenuItem("前往")) GoToRiftStop(stop);
+                        ImGui.Separator();
+                        if (ImGui.MenuItem("移出列表"))
+                        {
+                            _riftHiddenKeys.Add(stop.RowKey);
+                            if (_riftSelectedKey == stop.RowKey) _riftSelectedKey = null;
+                        }
+                        ImGui.EndPopup();
+                    }
 
-                    // Column 1: Refined Coordinates
+                    // Column 1: Clickable Refined Coordinates (pop open game map with flag)
                     ImGui.TableSetColumnIndex(1);
                     ImGui.AlignTextToFramePadding();
-                    ImGui.TextUnformatted($"({stop.X:0.00}, {stop.Y:0.00})");
+                    if (ImGui.Selectable($"({stop.X:0.00}, {stop.Y:0.00})##rc{i}"))
+                    {
+                        _riftSelectedKey = stop.RowKey;
+                        status = ssMinion.SetMapFlag(NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId, new Vector2(stop.X, stop.Y))
+                            ? $"已弹出地图并标记狭缝：{FormatWorldLine(stop.WorldName, stop.Instance)} 天外天垓 ({stop.X:0.00}, {stop.Y:0.00})"
+                            : "地图标点失败，请稍后重试。";
+                    }
                     if (!routeDrag.Dragging && ImGui.IsItemHovered())
                         DrawRiftStopTooltip(stop, now);
 
@@ -461,7 +504,7 @@ internal sealed partial class NarrowRiftUI
                             var moving = _riftCustomOrder[fromIdx];
                             _riftCustomOrder.RemoveAt(fromIdx);
                             _riftCustomOrder.Insert(toIdx, moving);
-                            _riftSortDescending = null;
+                            _riftSortMode = RiftSortMode.Custom;
                         }
                     }
                 }
@@ -469,23 +512,14 @@ internal sealed partial class NarrowRiftUI
             }
 
             // Bottom row actions
-            var hasSelected = _riftSelectedKey != null && _riftVisible.Any(s => s.RowKey == _riftSelectedKey);
-            ImGui.BeginDisabled(!hasSelected);
-            if (new TrainTheme(TrainButtonTone.Ghost).WithHover(TrainTheme.Danger).Button("移除选中") && _riftSelectedKey != null)
-            {
-                _riftHiddenKeys.Add(_riftSelectedKey);
-                _riftSelectedKey = null;
-            }
-            ImGui.EndDisabled();
             if (_riftHiddenKeys.Count > 0)
             {
-                ImGui.SameLine(0, 6f * scale);
                 if (ImGui.SmallButton($"恢复已移除 ({_riftHiddenKeys.Count})"))
                     _riftHiddenKeys.Clear();
+                ImGui.SameLine(0, 8f * scale);
             }
-            ImGui.SameLine(0, 8f * scale);
             ImGui.AlignTextToFramePadding();
-            ImGui.TextDisabled("悬停进度看距强制倒计时 · 点「+S车」直接录入 S 车");
+            ImGui.TextDisabled("左键名字/坐标弹地图标点 · 右键行可移出列表");
         }
 
         if (hasCooling)
@@ -495,106 +529,70 @@ internal sealed partial class NarrowRiftUI
         }
     }
 
-    private void DrawSortableProgressHeader(float scale)
+    private void DrawRiftSortHeader(string title, bool isWorldHeader)
     {
-        var arrow = _riftSortDescending switch
-        {
-            true => " ↓",
-            false => " ↑",
-            _ => " ⇅"
-        };
-        var label = $"触发进度{arrow}";
+        var active = isWorldHeader
+            ? _riftSortMode is RiftSortMode.WorldAsc or RiftSortMode.WorldDesc
+            : _riftSortMode is RiftSortMode.ProgressDesc or RiftSortMode.ProgressAsc;
+        var arrow = isWorldHeader
+            ? (_riftSortMode == RiftSortMode.WorldAsc ? " ↑" : _riftSortMode == RiftSortMode.WorldDesc ? " ↓" : " ⇅")
+            : (_riftSortMode == RiftSortMode.ProgressDesc ? " ↓" : _riftSortMode == RiftSortMode.ProgressAsc ? " ↑" : " ⇅");
+        var label = $"{title}{arrow}";
         var cellAvail = ImGui.GetContentRegionAvail().X;
         ImGui.PushStyleColor(ImGuiCol.Header, Vector4.Zero);
         ImGui.PushStyleColor(ImGuiCol.HeaderHovered, TrainTheme.Color(ImGuiCol.HeaderHovered) with { W = 0.45f });
         ImGui.PushStyleColor(ImGuiCol.HeaderActive, TrainTheme.Color(ImGuiCol.HeaderActive) with { W = 0.65f });
-        if (_riftSortDescending.HasValue)
-            ImGui.PushStyleColor(ImGuiCol.Text, TrainTheme.Color(ImGuiCol.ButtonHovered));
+        if (active) ImGui.PushStyleColor(ImGuiCol.Text, TrainTheme.Color(ImGuiCol.ButtonHovered));
 
-        var clicked = ImGui.Selectable($"{label}##RiftProgSortHdr", false, ImGuiSelectableFlags.None, new Vector2(cellAvail, 0));
+        var clicked = ImGui.Selectable($"{label}##RiftSortHdr_{(isWorldHeader ? "W" : "P")}", false, ImGuiSelectableFlags.None, new Vector2(cellAvail, 0));
 
-        if (_riftSortDescending.HasValue)
-            ImGui.PopStyleColor();
+        if (active) ImGui.PopStyleColor();
         ImGui.PopStyleColor(3);
 
         if (ImGui.IsItemHovered())
-        {
-            var nextDesc = _riftSortDescending != true;
-            ImGui.SetTooltip(nextDesc
-                ? "点击按触发概率从高到低排列（强制 100% 置顶）"
-                : "点击按触发概率从低到高排列");
-        }
+            ImGui.SetTooltip(isWorldHeader
+                ? "点击按熊站服务器顺序排列（鸟 → 猫 → 猪 → 狗）"
+                : "点击按触发概率排序（强制 100% 置顶）");
 
         if (clicked && _riftSnapshot != null && _riftVisible.Count > 1)
         {
-            var nextDesc = _riftSortDescending != true;
-            _riftSortDescending = nextDesc;
+            _riftSortMode = isWorldHeader
+                ? (_riftSortMode == RiftSortMode.WorldAsc ? RiftSortMode.WorldDesc : RiftSortMode.WorldAsc)
+                : (_riftSortMode == RiftSortMode.ProgressDesc ? RiftSortMode.ProgressAsc : RiftSortMode.ProgressDesc);
             _riftCustomOrder.Clear();
-            foreach (var s in SortStops(_riftSnapshot.OpenStops, nextDesc))
+            foreach (var s in SortStops(_riftSnapshot.OpenStops, _riftSortMode))
                 _riftCustomOrder.Add(s.RowKey);
             resetRouteScroll = true;
         }
     }
 
-    // ── View 2: HD Interactive Map + Merged Point Cards (matching Kirlirger & AFK style) ──
+    // ── View 2: Minimal-linear merged point cards (no embedded map texture load) ──
     private void DrawRiftMapWorkspace(NarrowRiftBucketSnapshot snap, DateTimeOffset now, float bodyHeight, float scale)
     {
-        var availW = ImGui.GetContentRegionAvail().X;
-        var multiBarH = snap.MultiPointWorlds.Count > 0 ? 38f * scale : 0f;
-        var mapBudgetH = MathF.Max(200f * scale, bodyHeight - multiBarH - 22f * scale);
-        var mapSide = MathF.Floor(Math.Clamp(MathF.Min(mapBudgetH, availW * 0.46f), 220f * scale, 400f * scale));
-        var leftColW = mapSide + 6f * scale;
-
-        if (ImGui.BeginChild("##RiftMapCol", new Vector2(leftColW, bodyHeight), false, ImGuiWindowFlags.NoScrollbar))
-        {
-            DrawRiftInteractiveMap(snap, mapSide, now, scale);
-            ImGui.TextDisabled("左键筛选 · 右键/双击地图标点 · 悬停看服列表");
-
-            if (snap.MultiPointWorlds.Count > 0)
-            {
-                ImGui.PushStyleColor(ImGuiCol.ChildBg, IsLightTheme
-                    ? new Vector4(1.00f, 0.94f, 0.82f, 0.96f)
-                    : new Vector4(0.32f, 0.21f, 0.08f, 0.72f));
-                ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.88f, 0.56f, 0.16f, 0.85f));
-                ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(7f, 4f) * scale);
-                if (ImGui.BeginChild("##RiftMultiBar", new Vector2(mapSide, multiBarH - 4f * scale), true))
-                {
-                    var items = string.Join(" · ", snap.MultiPointWorlds.Select(m => $"{FormatWorldLine(m.WorldName, m.Instance)}({m.GreenPoints.Count}点)"));
-                    ImGui.TextColored(IsLightTheme ? new Vector4(0.62f, 0.30f, 0.04f, 1f) : TrainTheme.Warning,
-                        $"多点未锁：{items}");
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip("以下服务器狭缝仍有多个未排除绿点：\n" +
-                            string.Join("\n", snap.MultiPointWorlds.Select(m =>
-                                $"[{AfkSpotClient.DcShortBadge(m.DataCenter)}] {FormatWorldLine(m.WorldName, m.Instance)} ({m.Tag})：#{string.Join(", #", m.GreenPoints.Select(g => g.Id))}")));
-                }
-                ImGui.EndChild();
-                ImGui.PopStyleVar();
-                ImGui.PopStyleColor(2);
-            }
-        }
-        ImGui.EndChild();
-
-        ImGui.SameLine(0, 8f * scale);
-
         if (ImGui.BeginChild("##RiftMapListCol", new Vector2(-1, bodyHeight), false))
         {
+            if (snap.MultiPointWorlds.Count > 0)
+            {
+                var items = string.Join(" · ", snap.MultiPointWorlds.Select(m => $"{FormatWorldLine(m.WorldName, m.Instance)}({m.GreenPoints.Count}点)"));
+                var tip = "以下服务器狭缝仍有多个未排除绿点：\n" +
+                    string.Join("\n", snap.MultiPointWorlds.Select(m =>
+                        $"[{AfkSpotClient.DcShortBadge(m.DataCenter)}] {FormatWorldLine(m.WorldName, m.Instance)} ({m.Tag})：#{string.Join(", #", m.GreenPoints.Select(g => g.Id))}"));
+                DrawMultiPointStrip($"多点未锁（橙底）：{items}", tip, scale);
+                ImGui.Spacing();
+            }
+
             if (snap.ActivePoints.Count > 0)
             {
                 DrawRiftMergedPointCards(snap, now, scale);
             }
             else
             {
-                ImGui.PushStyleColor(ImGuiCol.ChildBg, CardBgColor);
-                ImGui.PushStyleColor(ImGuiCol.Border, CardBorderColor);
-                ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12f, 10f) * scale);
-                if (ImGui.BeginChild("##RiftMapEmpty", new Vector2(-1, 68f * scale), true, ImGuiWindowFlags.NoScrollbar))
+                if (BeginAutoHeightCard("##RiftMapEmpty", scale, topAccent: CoolingAccentColor))
                 {
                     ImGui.TextUnformatted("当前所选范围暂无已锁定绿点的进闸狭缝服。");
                     ImGui.TextDisabled("下方已列出暂缺排点与未进闸冷却中的服务器状态。");
                 }
-                ImGui.EndChild();
-                ImGui.PopStyleVar();
-                ImGui.PopStyleColor(2);
+                EndAutoHeightCard();
                 ImGui.Spacing();
             }
 
@@ -603,216 +601,140 @@ internal sealed partial class NarrowRiftUI
         ImGui.EndChild();
     }
 
-    private void DrawRiftInteractiveMap(NarrowRiftBucketSnapshot snap, float side, DateTimeOffset now, float scale)
+    private void DrawRiftMergedPointCards(NarrowRiftBucketSnapshot snap, DateTimeOffset now, float scale)
     {
-        var (origin, draw, canvasHovered, mouse) = BeginSpotMapCanvas("##RiftMapCanvas", NarrowRiftBucketClient.TerritoryId, side, snap.GridDimension, scale);
-        Vector2 ToScreen(float x, float y) => SpotToScreen(origin, side, snap.GridDimension, x, y);
+        var availW = ImGui.GetContentRegionAvail().X;
+        var gap = 8f * scale;
+        var twoCol = ShouldUseTwoColumns(availW, snap.ActivePoints.Count, scale);
+        var cardW = twoCol ? MathF.Floor((availW - gap) * 0.5f) : -1f;
 
-        _activePointIds.Clear();
-        for (int i = 0; i < snap.ActivePoints.Count; i++) _activePointIds.Add(snap.ActivePoints[i].Id);
-        DrawInactiveCandidateDots(draw, origin, side, snap.GridDimension, snap.AllValidPoints, scale);
-
-        RiftBucketActivePoint? hoveredPoint = null;
-        float bestDistSq = MathF.Pow(18f * scale, 2f);
-
-        foreach (var pt in snap.ActivePoints)
+        if (twoCol)
         {
-            var c = ToScreen(pt.X, pt.Y);
-            var isSelected = _riftSelectedPointId == pt.Id;
-            var hasForced = pt.Stops.Any(s => s.Stage == RiftBucketStage.Forced);
-            var multiWorld = pt.Stops.Count >= 2;
-            var radius = (multiWorld ? 10.5f : 8.8f) * scale;
-
-            if (canvasHovered)
+            for (int i = 0; i < snap.ActivePoints.Count; i += 2)
             {
-                var dSq = Vector2.DistanceSquared(mouse, c);
-                if (dSq < bestDistSq) { bestDistSq = dSq; hoveredPoint = pt; }
-            }
-
-            if (isSelected)
-                draw.AddCircle(c, radius + 5f * scale, ImGui.GetColorU32(new Vector4(1f, 0.84f, 0.22f, 0.96f)), 0, 2.5f * scale);
-            else if (hasForced)
-                draw.AddCircle(c, radius + 3.5f * scale, ImGui.GetColorU32(new Vector4(0.95f, 0.32f, 0.30f, 0.88f)), 0, 2f * scale);
-            else if (multiWorld)
-                draw.AddCircle(c, radius + 3f * scale, ImGui.GetColorU32(new Vector4(1f, 0.78f, 0.24f, 0.72f)), 0, 1.6f * scale);
-
-            var dotCol = hasForced ? new Vector4(0.10f, 0.74f, 0.40f, 0.98f) : new Vector4(0.12f, 0.70f, 0.42f, 0.95f);
-            draw.AddCircleFilled(c, radius, ImGui.GetColorU32(dotCol));
-            draw.AddCircle(c, radius, ImGui.GetColorU32(Vector4.One), 0, 1.8f * scale);
-
-            var idStr = pt.Id.ToString();
-            var idSz = ImGui.CalcTextSize(idStr);
-            draw.AddText(c - idSz * 0.5f, ImGui.GetColorU32(Vector4.One), idStr);
-
-            if (multiWorld)
-            {
-                var bCenter = c + new Vector2(radius * 0.78f, -radius * 0.78f);
-                var bR = 6.2f * scale;
-                draw.AddCircleFilled(bCenter, bR, ImGui.GetColorU32(new Vector4(0.92f, 0.42f, 0.14f, 0.98f)));
-                draw.AddCircle(bCenter, bR, ImGui.GetColorU32(Vector4.One), 0, 1.2f);
-                var cntStr = pt.Stops.Count.ToString();
-                var cntSz = ImGui.CalcTextSize(cntStr);
-                draw.AddText(bCenter - cntSz * 0.5f, ImGui.GetColorU32(Vector4.One), cntStr);
-            }
-        }
-
-        if (hoveredPoint != null)
-        {
-            if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) || ImGui.IsMouseClicked(ImGuiMouseButton.Right))
-            {
-                status = ssMinion.SetMapFlag(NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId, new Vector2(hoveredPoint.X, hoveredPoint.Y))
-                    ? $"已弹出地图并标记：天外天垓 #{hoveredPoint.Id} ({hoveredPoint.X:0.00}, {hoveredPoint.Y:0.00})"
-                    : "地图标点失败，请稍后重试。";
-            }
-            else if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-            {
-                _riftSelectedPointId = _riftSelectedPointId == hoveredPoint.Id ? null : hoveredPoint.Id;
-            }
-
-            ImGui.BeginTooltip();
-            ImGui.TextUnformatted($"天外天垓 · #{hoveredPoint.Id} 狭缝候选 ({hoveredPoint.X:0.00}, {hoveredPoint.Y:0.00})");
-            ImGui.TextDisabled($"共 {hoveredPoint.Stops.Count} 服 · 右键/双击弹地图插红旗");
-            ImGui.Separator();
-            foreach (var s in hoveredPoint.Stops)
-            {
-                DrawBadge(AfkSpotClient.DcShortBadge(s.DataCenter), DcBadgeColor(s.DataCenter), Vector4.One, scale);
-                ImGui.SameLine(0, 5f * scale);
-                ImGui.AlignTextToFramePadding();
-                ImGui.TextUnformatted(FormatWorldLine(s.WorldName, s.Instance));
-                if (s.GreenCount >= 2)
+                DrawRiftPointCard(snap.ActivePoints[i], now, cardW, scale);
+                if (i + 1 < snap.ActivePoints.Count)
                 {
-                    ImGui.SameLine(0, 4f * scale);
-                    ImGui.TextColored(TrainTheme.Warning, $"[{s.GreenCount}点]");
+                    ImGui.SameLine(0, gap);
+                    DrawRiftPointCard(snap.ActivePoints[i + 1], now, cardW, scale);
                 }
-                ImGui.SameLine(0, 8f * scale);
-                ImGui.TextColored(ProgressColor(s.Percent, s.Stage == RiftBucketStage.Forced), $"{s.Tag} · {s.Detail}");
+                ImGui.Spacing();
             }
-            ImGui.EndTooltip();
         }
-        else if (canvasHovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        else
         {
-            _riftSelectedPointId = null;
+            for (int i = 0; i < snap.ActivePoints.Count; i++)
+            {
+                DrawRiftPointCard(snap.ActivePoints[i], now, -1f, scale);
+                ImGui.Spacing();
+            }
         }
     }
 
-    private void DrawRiftMergedPointCards(NarrowRiftBucketSnapshot snap, DateTimeOffset now, float scale)
+    private void DrawRiftPointCard(RiftBucketActivePoint pt, DateTimeOffset now, float width, float scale)
     {
-        if (_riftSelectedPointId is { } pid)
-        {
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(TrainTheme.Warning, $"已筛选：#{pid} 号点位");
-            ImGui.SameLine(0, 8f * scale);
-            if (ImGui.SmallButton("显示全部点位##RiftClearFilter"))
-                _riftSelectedPointId = null;
-            ImGui.Spacing();
-        }
-
+        var hasForced = pt.Stops.Any(s => s.Stage == RiftBucketStage.Forced);
+        var multiWorld = pt.Stops.Count >= 2;
+        var topAccent = hasForced
+            ? new Vector4(0.86f, 0.28f, 0.28f, 0.96f)
+            : new Vector4(0.12f, 0.68f, 0.40f, 0.96f);
         var pad2 = ImGui.GetStyle().FramePadding.X * 2f;
-        foreach (var pt in snap.ActivePoints)
+
+        ImGui.PushID($"RiftMapPt_{pt.Id}");
+        if (BeginAutoHeightCard("##RiftPtCard", scale, bgColor: multiWorld ? PointHeaderTint(true) with { W = CardBgColor.W } : null,
+                borderColor: hasForced ? new Vector4(0.86f, 0.34f, 0.32f, 0.68f) : CardBorderColor,
+                topAccent: topAccent, width: width))
         {
-            if (_riftSelectedPointId.HasValue && _riftSelectedPointId.Value != pt.Id) continue;
-
-            var isFocused = _riftSelectedPointId == pt.Id;
-            ImGui.PushID($"RiftMapPt_{pt.Id}");
-            if (BeginAutoHeightCard("##RiftPtCard", scale, borderColor: isFocused ? TrainTheme.Warning : CardBorderColor))
+            var rightBtnsW = ImGui.CalcTextSize("复制").X + pad2 + 2f * scale;
+            var leftMaxW = ImGui.GetContentRegionAvail().X - rightBtnsW - 8f * scale;
+            if (DrawPointHeaderLeft("##RiftHdr", pt.Id, pt.X, pt.Y, pt.Stops.Count, leftMaxW, topAccent, scale))
             {
-                DrawBadge($"#{pt.Id}", new Vector4(0.14f, 0.64f, 0.38f, 0.95f), Vector4.One, scale);
-                ImGui.SameLine(0, 6f * scale);
-                ImGui.AlignTextToFramePadding();
-                ImGui.TextUnformatted($"({pt.X:0.00}, {pt.Y:0.00})");
-                if (pt.Stops.Count >= 2)
-                {
-                    ImGui.SameLine(0, 6f * scale);
-                    DrawBadge($"{pt.Stops.Count}服共用", new Vector4(0.84f, 0.44f, 0.14f, 0.90f), Vector4.One, scale);
-                }
+                status = ssMinion.SetMapFlag(NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId, new Vector2(pt.X, pt.Y))
+                    ? $"已弹出地图并标记：天外天垓 #{pt.Id} ({pt.X:0.00}, {pt.Y:0.00})"
+                    : "地图标点失败，请稍后重试。";
+            }
 
-                var rightBtnsW = ImGui.CalcTextSize("标点").X + ImGui.CalcTextSize("复制").X + pad2 * 2f + 6f * scale;
-                RightAlignSameLine(rightBtnsW, 6f * scale);
-                if (ImGui.SmallButton("标点"))
+            RightAlignSameLine(rightBtnsW, 6f * scale);
+            if (ImGui.SmallButton("复制"))
+            {
+                var text = $"天外天垓 ({pt.X:0.00}, {pt.Y:0.00})";
+                ImGui.SetClipboardText(text);
+                status = $"已复制坐标：{text}";
+            }
+
+            ImGui.Separator();
+
+            for (int si = 0; si < pt.Stops.Count; si++)
+            {
+                var stop = pt.Stops[si];
+                ImGui.PushID(si);
+
+                var rowAvail = ImGui.GetContentRegionAvail().X;
+                var rowH = MathF.Max(24f * scale, ImGui.GetFrameHeight() + 2f * scale);
+                var stripeCol = ProgressColor(stop.Percent, stop.Stage == RiftBucketStage.Forced);
+                var label = FormatWorldLine(stop.WorldName, stop.Instance);
+                var wid = TryResolveWorldId(stop.WorldName);
+                var alreadyInS = IsSpotInSRank(wid, NarrowRiftBucketClient.MobId, stop.Instance, NarrowRiftBucketClient.TerritoryId);
+                var pillW = MathF.Max(66f * scale, ImGui.CalcTextSize(stop.Tag).X + 12f * scale);
+                var goW = ImGui.CalcTextSize("前往").X + pad2;
+                var ptW = ImGui.CalcTextSize("点位").X + pad2;
+                var addSW = MathF.Max(ImGui.CalcTextSize("+S车").X, ImGui.CalcTextSize("已入S").X) + pad2;
+                var rightGroupW = pillW + goW + ptW + addSW + 14f * scale;
+
+                if (DrawLinearRowBackdrop("##RiftRowHit", si, MathF.Max(60f * scale, rowAvail - rightGroupW - 6f * scale),
+                        rowH, stripeCol, scale, warnHighlight: stop.GreenCount >= 2, clickable: true,
+                        tooltip: $"{stop.DataCenter} · {label} — 天外天垓 #{stop.PointId} ({stop.X:0.00}, {stop.Y:0.00})\n{stop.Tag} · {stop.Detail}\n点击弹出游戏地图并插红旗"))
                 {
-                    status = ssMinion.SetMapFlag(NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId, new Vector2(pt.X, pt.Y))
-                        ? $"已弹出地图并标记：天外天垓 #{pt.Id} ({pt.X:0.00}, {pt.Y:0.00})"
+                    status = ssMinion.SetMapFlag(NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId, new Vector2(stop.X, stop.Y))
+                        ? $"已弹出地图并标记狭缝：{label} 天外天垓 ({stop.X:0.00}, {stop.Y:0.00})"
                         : "地图标点失败，请稍后重试。";
                 }
+
+                ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 6f * scale);
+                ImGui.AlignTextToFramePadding();
+                DrawBadge(AfkSpotClient.DcShortBadge(stop.DataCenter), DcBadgeColor(stop.DataCenter), Vector4.One, scale);
+                ImGui.SameLine(0, 6f * scale);
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted(label);
+                if (stop.GreenCount >= 2)
+                {
+                    ImGui.SameLine(0, 4f * scale);
+                    ImGui.TextColored(IsLightTheme ? new Vector4(0.68f, 0.32f, 0.04f, 1f) : TrainTheme.Warning,
+                        $"[{stop.GreenCount}点]");
+                }
+
+                RightAlignSameLine(rightGroupW, 4f * scale);
+                DrawProgressPill(stop.Tag, stop.Percent / 100f, stripeCol, pillW, scale);
+                if (ImGui.IsItemHovered()) DrawRiftStopTooltip(stop, now);
+
                 ImGui.SameLine(0, 4f * scale);
-                if (ImGui.SmallButton("复制"))
-                {
-                    var text = $"天外天垓 ({pt.X:0.00}, {pt.Y:0.00})";
-                    ImGui.SetClipboardText(text);
-                    status = $"已复制坐标：{text}";
-                }
+                if (ImGui.SmallButton("前往"))
+                    GoToRiftStop(stop);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip($"跨服/传送至 {label} · 天外天垓最近水晶并自动飞抵 ({stop.X:0.00}, {stop.Y:0.00}) 落地");
 
-                ImGui.Separator();
+                ImGui.SameLine(0, 4f * scale);
+                DrawRiftPointMacroButton(stop);
 
-                for (int si = 0; si < pt.Stops.Count; si++)
-                {
-                    var stop = pt.Stops[si];
-                    ImGui.PushID(si);
+                ImGui.SameLine(0, 4f * scale);
+                if (DrawAddToSTrainSmallButton("AddSRiftMap", alreadyInS))
+                    status = alreadyInS
+                        ? FocusSpotInSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId)
+                        : AddSpotToSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId,
+                            NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId,
+                            NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y,
+                            isPreRecorded: true,
+                            triggerPercent: stop.Stage == RiftBucketStage.Forced ? Math.Max(100, stop.Percent) : stop.Stage == RiftBucketStage.Open ? stop.Percent : 0);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(alreadyInS
+                        ? "S 车已收录该服狭缝；点击直接打开 S 车并定位该条记录"
+                        : "将该狭缝点位预录加入 S 车（同服跟随已有顺序，否则按触发概率降序排列）");
 
-                    var rowStart = ImGui.GetCursorScreenPos();
-                    var rowAvail = ImGui.GetContentRegionAvail().X;
-                    var rowH = MathF.Max(22f * scale, ImGui.GetFrameHeight());
-                    if (stop.GreenCount >= 2)
-                    {
-                        var warnBg = IsLightTheme
-                            ? new Vector4(1.00f, 0.93f, 0.80f, 0.85f)
-                            : new Vector4(0.36f, 0.22f, 0.07f, 0.48f);
-                        ImGui.GetWindowDrawList().AddRectFilled(rowStart, rowStart + new Vector2(rowAvail, rowH),
-                            ImGui.GetColorU32(warnBg), 3f * scale);
-                    }
-
-                    DrawBadge(AfkSpotClient.DcShortBadge(stop.DataCenter), DcBadgeColor(stop.DataCenter), Vector4.One, scale);
-                    ImGui.SameLine(0, 6f * scale);
-                    ImGui.AlignTextToFramePadding();
-                    ImGui.TextUnformatted(FormatWorldLine(stop.WorldName, stop.Instance));
-                    if (stop.GreenCount >= 2)
-                    {
-                        ImGui.SameLine(0, 4f * scale);
-                        ImGui.TextColored(IsLightTheme ? new Vector4(0.68f, 0.32f, 0.04f, 1f) : TrainTheme.Warning,
-                            $"[{stop.GreenCount}点]");
-                    }
-
-                    var wid = TryResolveWorldId(stop.WorldName);
-                    var alreadyInS = IsSpotInSRank(wid, NarrowRiftBucketClient.MobId, stop.Instance, NarrowRiftBucketClient.TerritoryId);
-                    var pillW = MathF.Max(74f * scale, ImGui.CalcTextSize(stop.Tag).X + 12f * scale);
-                    var goW = ImGui.CalcTextSize("前往").X + pad2;
-                    var ptW = ImGui.CalcTextSize("点位").X + pad2;
-                    var addSW = ImGui.CalcTextSize(alreadyInS ? "已入S" : "+S车").X + pad2;
-                    RightAlignSameLine(pillW + goW + ptW + addSW + 14f * scale, 6f * scale);
-
-                    DrawProgressPill(stop.Tag, stop.Percent / 100f, ProgressColor(stop.Percent, stop.Stage == RiftBucketStage.Forced), pillW, scale);
-                    if (ImGui.IsItemHovered()) DrawRiftStopTooltip(stop, now);
-
-                    ImGui.SameLine(0, 4f * scale);
-                    if (ImGui.SmallButton("前往"))
-                        GoToRiftStop(stop);
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip($"跨服/传送至 {FormatWorldLine(stop.WorldName, stop.Instance)} · 天外天垓最近水晶并自动飞抵 ({stop.X:0.00}, {stop.Y:0.00}) 落地");
-
-                    ImGui.SameLine(0, 4f * scale);
-                    DrawRiftPointMacroButton(stop);
-
-                    ImGui.SameLine(0, 4f * scale);
-                    if (DrawAddToSTrainSmallButton("AddSRiftMap", alreadyInS))
-                        status = alreadyInS
-                            ? FocusSpotInSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId)
-                            : AddSpotToSRank(wid, stop.WorldName, stop.Instance, NarrowRiftBucketClient.MobId,
-                                NarrowRiftBucketClient.HuntNameCn, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId,
-                                NarrowRiftBucketClient.ZoneNameCn, stop.X, stop.Y,
-                                isPreRecorded: true,
-                                triggerPercent: stop.Stage == RiftBucketStage.Forced ? Math.Max(100, stop.Percent) : stop.Stage == RiftBucketStage.Open ? stop.Percent : 0);
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip(alreadyInS
-                            ? "S 车已收录该服狭缝；点击直接打开 S 车并定位该条记录"
-                            : "将该狭缝点位预录加入 S 车（同服跟随已有顺序，否则按触发概率降序排列）");
-
-                    ImGui.PopID();
-                }
+                ImGui.PopID();
             }
-            EndAutoHeightCard();
-            ImGui.PopID();
-            ImGui.Spacing();
         }
+        EndAutoHeightCard();
+        ImGui.PopID();
     }
 
     private void DrawRiftCoolingCollapsible(NarrowRiftBucketSnapshot snap, DateTimeOffset now, float listHeight, float scale)
@@ -842,7 +764,7 @@ internal sealed partial class NarrowRiftUI
     {
         if (snap.UnmappedOpenWorlds.Count > 0)
         {
-            if (BeginAutoHeightCard("##RiftUnmappedCard", scale))
+            if (BeginAutoHeightCard("##RiftUnmappedCard", scale, topAccent: new Vector4(0.16f, 0.62f, 0.40f, 0.92f)))
             {
                 DrawBadge("已进闸", new Vector4(0.16f, 0.58f, 0.38f, 0.90f), Vector4.One, scale);
                 ImGui.SameLine(0, 6f * scale);
@@ -857,7 +779,7 @@ internal sealed partial class NarrowRiftUI
 
         if (snap.CoolingWorlds.Count > 0)
         {
-            if (BeginAutoHeightCard("##RiftCoolingCard", scale, borderColor: CoolingAccentColor with { W = 0.55f }))
+            if (BeginAutoHeightCard("##RiftCoolingCard", scale, borderColor: CoolingAccentColor with { W = 0.55f }, topAccent: CoolingAccentColor))
             {
                 DrawBadge("未进闸", CoolingBadgeBgColor, Vector4.One, scale);
                 ImGui.SameLine(0, 6f * scale);
@@ -880,7 +802,10 @@ internal sealed partial class NarrowRiftUI
         for (int i = 0; i < unmapped.Count; i++)
         {
             var w = unmapped[i];
+            var col = ProgressColor(w.Percent, w.Stage == RiftBucketStage.Forced);
             ImGui.PushID($"RiftUnmap_{i}");
+            DrawLinearRowBackdrop("##RU", i, ImGui.GetContentRegionAvail().X, MathF.Max(22f * scale, ImGui.GetFrameHeight()), col, scale);
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 6f * scale);
             DrawBadge(AfkSpotClient.DcShortBadge(w.DataCenter), DcBadgeColor(w.DataCenter), Vector4.One, scale);
             ImGui.SameLine(0, 6f * scale);
             ImGui.AlignTextToFramePadding();
@@ -888,7 +813,7 @@ internal sealed partial class NarrowRiftUI
 
             var pillW = MathF.Max(78f * scale, ImGui.CalcTextSize(w.Tag).X + 12f * scale);
             RightAlignSameLine(pillW, 6f * scale);
-            DrawProgressPill(w.Tag, w.Percent / 100f, ProgressColor(w.Percent, w.Stage == RiftBucketStage.Forced), pillW, scale);
+            DrawProgressPill(w.Tag, w.Percent / 100f, col, pillW, scale);
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip($"{w.DataCenter} · {FormatWorldLine(w.WorldName, w.Instance)}\n{w.Tag} · {w.Detail}");
             ImGui.PopID();
@@ -901,6 +826,8 @@ internal sealed partial class NarrowRiftUI
         {
             var w = cooling[i];
             ImGui.PushID($"RiftCool_{i}");
+            DrawLinearRowBackdrop("##RC", i, ImGui.GetContentRegionAvail().X, MathF.Max(22f * scale, ImGui.GetFrameHeight()), CoolingAccentColor, scale);
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 6f * scale);
             DrawBadge(AfkSpotClient.DcShortBadge(w.DataCenter), DcBadgeColor(w.DataCenter), Vector4.One, scale);
             ImGui.SameLine(0, 6f * scale);
             ImGui.AlignTextToFramePadding();
@@ -949,16 +876,6 @@ internal sealed partial class NarrowRiftUI
     private void DrawRiftActionButtons(RiftBucketStopRow stop, float scale)
     {
         var label = FormatWorldLine(stop.WorldName, stop.Instance);
-        if (ImGui.SmallButton("标点"))
-        {
-            status = ssMinion.SetMapFlag(NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.MapId, new Vector2(stop.X, stop.Y))
-                ? $"已弹出地图并标记狭缝：{label} 天外天垓 ({stop.X:0.00}, {stop.Y:0.00})"
-                : "地图标点失败，请稍后重试。";
-        }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("弹出游戏大地图并在该天外天垓坐标处插红旗");
-
-        ImGui.SameLine(0, 4f * scale);
         if (ImGui.SmallButton("前往"))
             GoToRiftStop(stop);
         if (ImGui.IsItemHovered())
@@ -1049,11 +966,10 @@ internal sealed partial class NarrowRiftUI
     private static float RiftOpsColumnWidth(float scale)
     {
         var pad = ImGui.GetStyle().FramePadding.X * 2f;
-        var w = ImGui.CalcTextSize("标点").X + pad +
-                ImGui.CalcTextSize("前往").X + pad +
+        var w = ImGui.CalcTextSize("前往").X + pad +
                 ImGui.CalcTextSize("点位").X + pad +
                 MathF.Max(ImGui.CalcTextSize("+S车").X, ImGui.CalcTextSize("已入S").X) + pad +
-                18f * scale;
+                14f * scale;
         return MathF.Ceiling(w);
     }
 }
