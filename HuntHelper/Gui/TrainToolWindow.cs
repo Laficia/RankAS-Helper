@@ -23,7 +23,7 @@ internal sealed class TrainToolWindow(string title, float widthInEm)
         _centerAfterLayout = false;
     }
 
-    internal void Draw(Action drawContents)
+    internal void Draw(Action drawContents, float? bgOpacity = null)
     {
         if (!_open) return;
         var viewport = ImGui.GetMainViewport();
@@ -68,6 +68,7 @@ internal sealed class TrainToolWindow(string title, float widthInEm)
 
         const ImGuiWindowFlags flags = ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse |
             ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking;
+        using var bgAlpha = TrainTheme.WindowBgAlpha(bgOpacity);
         if (ImGui.Begin(title, ref _open, flags)) drawContents();
         _lastPosition = ImGui.GetWindowPos();
         _lastSize = ImGui.GetWindowSize();

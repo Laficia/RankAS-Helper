@@ -13,6 +13,7 @@
     <Compile Include="..\..\HuntHelper\Gui\Native\NativeTrainModel.cs" Link="Production\NativeTrainModel.cs" />
     <Compile Include="..\..\HuntHelper\Gui\Native\NativeTrainInteraction.cs" Link="Production\NativeTrainInteraction.cs" />
     <Compile Include="..\..\HuntHelper\Managers\HuntPointMacroManager.cs" Link="Production\HuntPointMacroManager.cs" />
+    <Compile Include="..\..\HuntHelper\Managers\ATrainAutoBroadcaster.cs" Link="Production\ATrainAutoBroadcaster.cs" />
     <Compile Include="..\..\HuntHelper\Utilities\HuntMacroLibrary.cs" Link="Production\HuntMacroLibrary.cs" />
     <Compile Include="..\..\HuntHelper\Utilities\HuntSTrainTemplates.cs" Link="Production\HuntSTrainTemplates.cs" />
     <Compile Include="..\..\HuntHelper\Utilities\HuntMacroWorldName.cs" Link="Production\HuntMacroWorldName.cs" />

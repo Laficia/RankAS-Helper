@@ -19,7 +19,7 @@ public class HuntTrainSettings
         public bool HuntTrainUseBorder { get; set; } = false;
         public bool HuntTrainNextOpensMap { get; set; } = false;
         public bool HuntTrainNextTeleportMe { get; set; } = false;
-        public bool HuntTrainNextTeleportMeOnCommand { get; set; } = false;
+        public bool HuntTrainNextTeleportMeOnCommand { get; set; } = true;
 
         // Older profiles routed command teleportation exclusively through /hhna.
         // Removing that route must not enable an unexpected teleport on /hhn.
@@ -34,12 +34,24 @@ public class HuntTrainSettings
         }
 
         public bool HuntTrainShowTeleportButtons { get; set; } = true;
-        public bool HuntTrainShowFlagInChat { get; set; } = true;
         public bool HuntTrainShowUIDuringIPCImport { get; set; } = true;
 
         public bool HuntTrainShowMapName { get; set; } = false;
         public bool HuntTrainShowMissingRoster { get; set; } = false;
         public bool STrainLeaderEnabled { get; set; } = false;
+        public bool ATrainAutoBroadcast { get; set; } = false;
+        public bool EnableTrafficMacro { get; set; } = false;
+        public bool ClickCoordOpensMap { get; set; } = true;
+        public bool ShowQuickBar { get; set; } = false;
+        public float WindowBgOpacity { get; set; } = 0.94f;
+        public float QuickBarOpacity { get; set; } = 0.88f;
+        public Vector2 QuickBarPos { get; set; } = new(180, 120);
+        public Vector2 QuickBarSize { get; set; } = Vector2.Zero;
+        public bool QuickBarCollapsed { get; set; } = false;
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+        public List<string> QuickBarMacroIds { get; set; } = new();
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+        public HashSet<uint> ManuallyOrderedWorlds { get; set; } = new();
         public Dictionary<uint, List<uint>> HuntTrainVersionTabOrders { get; set; } = new();
         public List<uint> HuntTrainWorldTabOrder { get; set; } = new();
 

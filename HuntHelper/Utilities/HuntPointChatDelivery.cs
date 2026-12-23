@@ -5,7 +5,7 @@ using System.Text;
 
 namespace HuntHelper.Utilities;
 
-public sealed record HuntPointChatLine(string Text, bool UsesFlag, string Channel, bool LocalOnly, int WaitSeconds = 0)
+public sealed record HuntPointChatLine(string Text, bool UsesFlag, string Channel, bool LocalOnly, int WaitSeconds = 0, bool UsesCrystalFlag = false)
 {
     public bool IsWaitOnly => Text.Length == 0 && WaitSeconds > 0;
 }
@@ -38,7 +38,7 @@ public static class HuntPointChatDelivery
             if (text.Any(char.IsControl) || Encoding.UTF8.GetByteCount(text) is 0 or > 500)
                 throw new ArgumentException("展开后的单行宏须为有效文本且不超过 500 字节");
             var channel = text.Split(' ', 2)[0].ToLowerInvariant();
-            return new HuntPointChatLine(text, parts.Any(p => p.IsFlag), channel, channel is "/echo" or "/e", waitSeconds);
+            return new HuntPointChatLine(text, parts.Any(p => p.IsFlag), channel, channel is "/echo" or "/e", waitSeconds, parts.Any(p => p.IsCrystalFlag));
         }).ToArray();
 
     public static void Send(HuntPointChatLine line, HuntPointChatFlag flag, IHuntPointChatHost host)

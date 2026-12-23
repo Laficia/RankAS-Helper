@@ -236,6 +236,29 @@ internal readonly struct TrainTheme
     // color from the active Dalamud theme and leave other plugins' style stacks intact.
     internal static WindowStyle Polish(float scale) => new(scale);
 
+    /// <summary>Shared window background alpha (0.15..1.0) applied across all A/S/tool/floating windows without affecting borders.</summary>
+    internal static float SharedWindowBgOpacity { get; set; } = 1.0f;
+
+    /// <summary>Adjusts only WindowBg alpha while keeping borders, text and buttons crisp and opaque.</summary>
+    internal static BgAlphaScope WindowBgAlpha(float? opacity = null) => new(opacity ?? SharedWindowBgOpacity);
+
+    internal readonly ref struct BgAlphaScope
+    {
+        private readonly bool _pushed;
+        internal BgAlphaScope(float opacity)
+        {
+            var clamped = Math.Clamp(opacity, 0.15f, 1.0f);
+            if (clamped >= 0.999f) { _pushed = false; return; }
+            ImGui.PushStyleColor(ImGuiCol.WindowBg, Color(ImGuiCol.WindowBg) with { W = clamped });
+            _pushed = true;
+        }
+
+        public void Dispose()
+        {
+            if (_pushed) ImGui.PopStyleColor();
+        }
+    }
+
     internal readonly ref struct WindowStyle
     {
         internal WindowStyle(float scale)

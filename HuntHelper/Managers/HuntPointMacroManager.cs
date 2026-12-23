@@ -35,6 +35,7 @@ public sealed class HuntPointMacroManager : IDisposable
 
     internal Func<string, string>? FormatName { private get; set; }
     internal Func<HuntTrainMob, bool>? IsCurrentTarget { private get; set; }
+    internal Func<uint, Vector2, Vector2?>? ResolveNearestCrystal { private get; set; }
     internal HuntPointMacroSettings Settings => _config.PointMacros;
     internal (string Template, uint World, bool Filter, int Revision) SPreviewKey =>
         (Settings.S + "\n" + _config.RiftMacro, _player.IsLoaded ? _player.CurrentWorld.RowId : 0, Settings.SeparateFilteredHuntNames, Settings.ShoutRevision);
@@ -219,6 +220,49 @@ public sealed class HuntPointMacroManager : IDisposable
         catch (Exception ex) { Status = "SS 位置播报未发送：" + ex.Message; }
     }
 
+    internal Vector2 ResolveCrystalFlagPosition(HuntTrainMob target)
+    {
+        var crystal = ResolveNearestCrystal?.Invoke(target.TerritoryID, target.Position);
+        return crystal is { } c && float.IsFinite(c.X) && float.IsFinite(c.Y)
+            ? HuntPointMacro.OffsetNearAetheryte(c, target.Position)
+            : target.Position;
+    }
+
+    internal void SendTransferMacro(HuntTrainMob mob)
+    {
+        var saved = _config.PointMacros.Custom?.FirstOrDefault(m => m.Id == HuntPointMacroSettings.DefaultTransferMacroId);
+        var template = !string.IsNullOrWhiteSpace(saved?.Text) ? saved.Text : HuntPointMacroSettings.DefaultTransferMacroText;
+        SendTemplate(template, mob, "A");
+    }
+
+    internal void SendTrafficMacro(HuntTrainMob nextMob)
+    {
+        var template = string.IsNullOrWhiteSpace(_config.PointMacros.TrafficMacroTemplate)
+            ? HuntPointMacroSettings.DefaultTrafficMacro
+            : _config.PointMacros.TrafficMacroTemplate;
+        // Instanced zones flag the A-rank spawn directly; non-instanced zones gather at the nearest crystal.
+        var flagTemplate = nextMob.Instance > 0
+            ? template
+            : template.Replace("<flag>", "<水晶坐标>", StringComparison.OrdinalIgnoreCase);
+        SendTemplate(flagTemplate, nextMob, "A");
+    }
+
+    internal void SendAAuto80Call(HuntTrainMob mob, double hpPercent, bool isCurrentTarget)
+    {
+        var template = string.IsNullOrWhiteSpace(_config.PointMacros.AAuto80CallTemplate)
+            ? HuntPointMacroSettings.DefaultAAuto80Call
+            : _config.PointMacros.AAuto80CallTemplate;
+        if (!isCurrentTarget)
+        {
+            var hpText = $"{Math.Clamp((int)Math.Round(hpPercent), 1, 100)}%";
+            template = template
+                .Replace("<t>", mob.Name, StringComparison.OrdinalIgnoreCase)
+                .Replace("<targethpp>", hpText, StringComparison.OrdinalIgnoreCase)
+                .Replace("<pos>", "<flag>", StringComparison.OrdinalIgnoreCase);
+        }
+        SendTemplate(template, mob, "A");
+    }
+
     public void SendTemplate(string template, HuntTrainMob? mob, string rank)
         => SendTemplate(template, mob, rank, null);
 
@@ -231,14 +275,22 @@ public sealed class HuntPointMacroManager : IDisposable
             CheckEligibility(canSend);
             // Preview and submission expand and validate exactly the same lines.
             var pending = Prepare(template, mob, rank);
-            HuntPointChatFlag flag = default;
+            HuntPointChatFlag mobFlag = default;
+            HuntPointChatFlag crystalFlag = default;
             if (pending.Any(line => line.UsesFlag))
             {
                 var target = mob ?? throw new InvalidOperationException("请先选中怪物记录");
                 var link = new MapLinkPayload(target.TerritoryID, target.MapID, target.Position.X, target.Position.Y);
-                flag = new(target.TerritoryID, target.MapID, link.RawX / 1000f, link.RawY / 1000f);
+                mobFlag = new(target.TerritoryID, target.MapID, link.RawX / 1000f, link.RawY / 1000f);
+                if (pending.Any(line => line.UsesCrystalFlag))
+                {
+                    var offsetPos = ResolveCrystalFlagPosition(target);
+                    var cLink = new MapLinkPayload(target.TerritoryID, target.MapID, offsetPos.X, offsetPos.Y);
+                    crystalFlag = new(target.TerritoryID, target.MapID, cLink.RawX / 1000f, cLink.RawY / 1000f);
+                }
             }
-            foreach (var line in pending) _queue.Enqueue((line, flag, canSend));
+            foreach (var line in pending)
+                _queue.Enqueue((line, line.UsesCrystalFlag ? crystalFlag : mobFlag, canSend));
             _senderWorld = _player.CurrentWorld.RowId;
             _nextSend = 0;
             _waitUntil = null;

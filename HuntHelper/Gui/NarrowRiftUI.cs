@@ -293,6 +293,7 @@ internal sealed partial class NarrowRiftUI : IDisposable
         }
 
         const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDocking;
+        using var bgAlpha = TrainTheme.WindowBgAlpha(config.WindowBgOpacity);
         if (ImGui.Begin(WindowTitle, ref _open, flags))
         {
             _lastSize = ImGui.GetWindowSize();

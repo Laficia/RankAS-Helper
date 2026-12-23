@@ -17,6 +17,7 @@ internal sealed class MacroCollectionDrag
     private readonly List<MacroItemBounds> _targets = new();
     private (Vector2 Min, Vector2 Max)? _append;
     public bool Dragging => _source != null;
+    public string? ActiveSource => _source;
     public bool SuppressClick => Dragging || _cancelled;
     public void Begin(string scope)
     {
@@ -58,4 +59,24 @@ internal sealed class MacroCollectionDrag
         return result;
     }
     public void Cancel() { _cancelled |= Dragging; _source = null; }
+}
+
+/// <summary>Shared cross-window drag state from the Functions macro window onto A/S quick bars.</summary>
+internal static class HuntQuickBarDrag
+{
+    internal static string? MacroId { get; private set; }
+    internal static string MacroName { get; private set; } = string.Empty;
+    internal static bool Active => !string.IsNullOrEmpty(MacroId);
+
+    internal static void Set(string id, string name)
+    {
+        MacroId = id;
+        MacroName = name;
+    }
+
+    internal static void Clear()
+    {
+        MacroId = null;
+        MacroName = string.Empty;
+    }
 }

@@ -382,7 +382,7 @@ internal static class PointCenterChecks
         now += 2100;
         framework.Step();
         Check(!sender.Busy && host.Sent.Count == 7);
-        Check(host.Sent[6].Text == "/sh 克尔位置<flag>");
+        Check(host.Sent[6].Text == "/sh \uE083\uE083克尔位置<flag>");
         Check(host.Sent[6].Flag.TerritoryId == 961 && host.Sent[6].Flag.MapId == 696);
         Check(Math.Abs(host.Sent[6].Flag.X - 22.7f) < 0.01f && Math.Abs(host.Sent[6].Flag.Z - 19.8f) < 0.01f);
         Check(host.CurrentFlag == new HuntPointChatFlag(134, 30, 9.5f, 8.5f));

@@ -63,9 +63,9 @@ public partial class HuntTrainUI
         if (index >= 0) _selectedIndex = index;
     }
 
-    private void DispatchLeader(NativeTrainRequest request)
+    private void DispatchLeader(NativeTrainRequest request, bool bypassVisibilityCheck = false)
     {
-        if (_leader == null || !_huntTrainWindowVisible) return;
+        if (_leader == null || (!bypassVisibilityCheck && !_huntTrainWindowVisible)) return;
         var now = DateTimeOffset.UtcNow;
         if (request.Action == NativeTrainAction.LeaderToggle)
         {
@@ -148,7 +148,7 @@ public partial class HuntTrainUI
     private void DrawLeaderClock()
     {
         if (!_leaderClock.IsOpen) return;
-        if (!_huntTrainWindowVisible || _leader == null || !_leader.Matches(_editingStation))
+        if ((!_huntTrainWindowVisible && !_settings.ShowQuickBar) || _leader == null || !_leader.Matches(_editingStation))
         {
             _leaderClock.Toggle();
             return;

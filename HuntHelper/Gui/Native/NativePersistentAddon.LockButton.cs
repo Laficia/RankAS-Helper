@@ -16,6 +16,8 @@ internal abstract partial class NativePersistentAddon
     private string configButtonTooltip = "";
     private TextButtonNode? titleSmallButton;
     private Action? titleSmallAction;
+    private TextButtonNode? titleSmallButton2;
+    private Action? titleSmallAction2;
 
     protected void SetWindowSubtitle(string subtitle)
     {
@@ -58,6 +60,17 @@ internal abstract partial class NativePersistentAddon
             ButtonTextureType.ButtonA, fontSize: 11, height: 21);
         titleSmallButton.String = label;
         titleSmallButton.TextTooltip = tooltip;
+        ArrangeCloseLock();
+    }
+
+    protected void AddTitleSmallButton2(string label, string tooltip, Action onClick)
+    {
+        titleSmallAction2 = onClick;
+        if (WindowNode is not WindowNode window) return;
+        titleSmallButton2 ??= NativeUiStyle.Button(window.HeaderContainerNode, label, () => titleSmallAction2?.Invoke(),
+            ButtonTextureType.ButtonA, fontSize: 11, height: 21);
+        titleSmallButton2.String = label;
+        titleSmallButton2.TextTooltip = tooltip;
         ArrangeCloseLock();
     }
 
@@ -136,6 +149,13 @@ internal abstract partial class NativePersistentAddon
             titleSmallButton.Size = new(46, 21);
             titleSmallButton.Position = new(nextRight - 46, closeY + 3);
             NativeUiStyle.StyleButton(titleSmallButton, enabled: true);
+            nextRight = titleSmallButton.X - 4;
+        }
+        if (titleSmallButton2 is { IsVisible: true })
+        {
+            titleSmallButton2.Size = new(46, 21);
+            titleSmallButton2.Position = new(nextRight - 46, closeY + 3);
+            NativeUiStyle.StyleButton(titleSmallButton2, enabled: true);
         }
     }
 
@@ -152,8 +172,10 @@ internal abstract partial class NativePersistentAddon
         titleCloseButton = null;
         lockIcon = null;
         titleSmallButton = null;
+        titleSmallButton2 = null;
         hasConfigButton = false;
         configButtonAction = null;
         titleSmallAction = null;
+        titleSmallAction2 = null;
     }
 }

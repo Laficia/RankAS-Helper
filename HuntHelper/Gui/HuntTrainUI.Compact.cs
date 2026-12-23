@@ -73,6 +73,7 @@ public partial class HuntTrainUI
             ImGui.SetNextWindowFocus();
             _focusWindowRequested = false;
         }
+        using var bgAlpha = TrainTheme.WindowBgAlpha(_config.WindowBgOpacity);
         var drawWindow = HuntTrainWindowLayout.Begin(CompactWindowTitle, ref _huntTrainWindowVisible,
             bounds.Size, bounds.Position, scale, _applyCompactWindowBounds);
         _applyCompactWindowBounds = false;
@@ -168,6 +169,15 @@ public partial class HuntTrainUI
             NativeDispatch(new(_isS ? NativeTrainAction.NarrowRift : NativeTrainAction.Finder, world));
         if (Button(neutral, FontAwesomeIcon.SlidersH, "功能", functionMin, 68)) _toggleMacros?.Invoke();
         if (Button(neutral, _isS ? FontAwesomeIcon.Paw : FontAwesomeIcon.Crown, otherRank, otherMin, 86)) _toggleOther?.Invoke();
+        var qbWidth = height + 4 * scale;
+        if (ImGui.GetItemRectMax().X + spacing + qbWidth <= right + .5f)
+            ImGui.SameLine();
+        ImGui.PushFont(UiBuilder.IconFont);
+        var qbTheme = _settings.ShowQuickBar ? new TrainTheme(TrainButtonTone.Accent) : new TrainTheme(TrainButtonTone.Ghost);
+        var qbClicked = qbTheme.Button(FontAwesomeIcon.WindowRestore.ToIconString() + "###CompactQuickBarToggle", new Vector2(qbWidth, height));
+        ImGui.PopFont();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(_settings.ShowQuickBar ? $"关闭 {_rankLabel} 车快捷悬浮条（/hhbar）" : $"打开 {_rankLabel} 车快捷悬浮条（/hhbar）");
+        if (qbClicked) { _settings.ShowQuickBar = !_settings.ShowQuickBar; _config.Save(); }
         var toggle = false;
         if (leader != null)
         {
@@ -400,9 +410,12 @@ public partial class HuntTrainUI
             ImGui.SameLine();
             var coordTip = _isS && HuntHelper.Managers.HuntPointMacroManager.UsesRiftPointMacro(mob, "S")
                 ? "发送狭缝点位宏（预录点位）"
-                : "发送点位预设宏";
+                : (!_isS && _settings.ClickCoordOpensMap ? "发送点位预设宏（同时打开地图）" : "发送点位预设宏");
             if (DrawCompactAction(rowAction, FontAwesomeIcon.MapMarkerAlt, "坐标", buttonSize, !mob.Dead, coordTip, scale))
+            {
+                if (!_isS && _settings.ClickCoordOpensMap) SelectRecordAndOpenMap(index);
                 _macros?.Send(mob, _rankLabel);
+            }
             ImGui.TableSetColumnIndex(actionColumn + 1);
             ImGui.SetCursorPosY(rowY + checkOffset);
             var dead = mob.Dead;

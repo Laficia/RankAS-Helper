@@ -96,14 +96,20 @@ public partial class HuntTrainUI
         var status = new[] { _relayStatus?.Invoke(), _macros?.Status, _navigation.LastMessage, _automation.CrystalTravelStatus, _trainActionMessage, _trainManager.ActionError }
             .LastOrDefault(message => !string.IsNullOrWhiteSpace(message)) ?? "";
         var queueEst = _isS && nativeVisible ? ReadCurrentQueueEstimate() : WorldTravelQueueEstimate.Empty;
-        var allFilterLabel = _isS && _allSFilter != STrainAllFilter.All ? STrainAllFilterHelper.ChipLabel(_allSFilter) : "全部";
-        IReadOnlyList<NativeTrainTab>? sAllFilters = null;
-        if (_isS && nativeVisible)
+        var allFilterLabel = _isS
+            ? (_allSFilter != STrainAllFilter.All ? STrainAllFilterHelper.ChipLabel(_allSFilter) : "全部")
+            : (_allAFilter != ATrainAllFilter.All ? ATrainAllFilterHelper.ChipLabel(_allAFilter) : "全部");
+        IReadOnlyList<NativeTrainTab>? allFilters = null;
+        if (nativeVisible)
         {
             var allMobs = _trainManager.GetAllTrainRecords(_settings.HuntTrainWorldTabOrder);
-            sAllFilters = STrainAllFilterHelper.AllValues
-                .Select(f => new NativeTrainTab((uint)f, $"{STrainAllFilterHelper.Label(f)} ({STrainAllFilterHelper.CountMatches(allMobs, _versions.VersionOf, f)})", _allSFilter == f))
-                .ToArray();
+            allFilters = _isS
+                ? STrainAllFilterHelper.AllValues
+                    .Select(f => new NativeTrainTab((uint)f, $"{STrainAllFilterHelper.Label(f)} ({STrainAllFilterHelper.CountMatches(allMobs, _versions.VersionOf, f)})", _allSFilter == f))
+                    .ToArray()
+                : ATrainAllFilterHelper.AllValues
+                    .Select(f => new NativeTrainTab((uint)f, $"{ATrainAllFilterHelper.Label(f)} ({ATrainAllFilterHelper.CountMatches(allMobs, _versions.VersionOf, f)})", _allAFilter == f))
+                    .ToArray();
         }
         return new(nativeVisible, _rankLabel, world, current.WorldName, NearbyPlayersText, _trainManager.CanRecord,
             _patrolActive(), _navigation.OwnsMovement, status,
@@ -111,7 +117,7 @@ public partial class HuntTrainUI
             versionOrder.Select(id => groups.First(g => VersionKey(g.Version) == id)).Select(g => new NativeTrainTab(VersionKey(g.Version), g.DisplayLabel, g.Version == version)).ToArray(), rows,
             _nativeClearRecords == null ? null : new NativeClearSnapshot(_nativeClearToken, _rankLabel, _nativeClearLabel,
                 _nativeClearRecords.Count, _nativeClearRecords.Select(m => m.WorldID).Distinct().Count(), _nativeClearAll), AllWorldsSelected, leader, _trainManager.RecordingSuppressed, _trainManager.RecordingSummary,
-            queueEst.Available ? queueEst.ChipText : string.Empty, allFilterLabel, sAllFilters);
+            queueEst.Available ? queueEst.ChipText : string.Empty, allFilterLabel, allFilters);
     }
 
     internal void NativeDispatch(NativeTrainRequest request)
@@ -133,8 +139,13 @@ public partial class HuntTrainUI
         if (request.Action == NativeTrainAction.AllWorlds) { SelectAllWorlds(); return; }
         if (request.Action == NativeTrainAction.AllFilter)
         {
-            if (_isS && uint.TryParse(request.Key, out var filterId) && Enum.IsDefined(typeof(STrainAllFilter), (int)filterId))
-                SelectAllSFilter((STrainAllFilter)(int)filterId);
+            if (uint.TryParse(request.Key, out var filterId))
+            {
+                if (_isS && Enum.IsDefined(typeof(STrainAllFilter), (int)filterId))
+                    SelectAllSFilter((STrainAllFilter)(int)filterId);
+                else if (!_isS && Enum.IsDefined(typeof(ATrainAllFilter), (int)filterId))
+                    SelectAllAFilter((ATrainAllFilter)(int)filterId);
+            }
             return;
         }
         if (request.Action == NativeTrainAction.Finder) { _toggleFinder(); return; }
@@ -149,6 +160,8 @@ public partial class HuntTrainUI
         if (request.Action == NativeTrainAction.ToggleHuntMap) { _toggleHuntMap(); return; }
         if (request.Action == NativeTrainAction.Macros) { _toggleMacros?.Invoke(); return; }
         if (request.Action == NativeTrainAction.OtherRank) { _toggleOther?.Invoke(); return; }
+        if (request.Action == NativeTrainAction.SwitchLegacy) { _nativeSettingsOpen = false; _config.SetNativeHuntWindows(false); return; }
+        if (request.Action == NativeTrainAction.ToggleQuickBar) { _settings.ShowQuickBar = !_settings.ShowQuickBar; _config.Save(); return; }
         if (request.Action == NativeTrainAction.Export) { _exportWindow.Toggle(); return; }
         if (request.Action == NativeTrainAction.Backups)
         {
@@ -173,8 +186,8 @@ public partial class HuntTrainUI
         if (request.Action == NativeTrainAction.Import)
         {
             var code = ""; try { code = ImGui.GetClipboardText(); } catch { }
-            _trainManager.Import(code); _nativePanel = "导入";
-            _nativePopup = $"{GuiResources.HuntTrainGuiText["ImportWindowTitle"]}##popup";
+            _trainManager.Import(code);
+            if (!_importWindow.IsOpen) _importWindow.Toggle();
             return;
         }
         if (request.Action == NativeTrainAction.ClearDead)
@@ -203,7 +216,11 @@ public partial class HuntTrainUI
             case NativeTrainAction.Teleport when mob != null: TeleportRecord(mob, _openMap); break;
             case NativeTrainAction.Move when mob != null && GetMoveProblem(mob).Length == 0:
                 _navigation.TryMoveToHunt(mob); break;
-            case NativeTrainAction.Coordinates when mob != null: _selectedIndex = index; _macros?.Send(mob, _rankLabel); break;
+            case NativeTrainAction.Coordinates when mob != null:
+                if (!_isS && _settings.ClickCoordOpensMap) SelectRecordAndOpenMap(index);
+                else _selectedIndex = index;
+                _macros?.Send(mob, _rankLabel);
+                break;
             case NativeTrainAction.Dead when mob != null:
                 _trainManager.SetDead(mob, request.Value); if (mob.Dead && index == _selectedIndex) SelectNext(); break;
             case NativeTrainAction.Revive:
@@ -331,8 +348,8 @@ public partial class HuntTrainUI
     {
         if (_trainManager.ImportFromIPC)
         {
-            _trainManager.ImportFromIPC = false; _nativePanel = "导入";
-            _nativePopup = $"{GuiResources.HuntTrainGuiText["ImportWindowTitle"]}##popup";
+            _trainManager.ImportFromIPC = false;
+            if (!_importWindow.IsOpen) _importWindow.Toggle();
         }
         if (_nativePanel == null) return;
         var scale = ImGui.GetFontSize() / 14f;
@@ -345,6 +362,7 @@ public partial class HuntTrainUI
             _focusTrainSettings = false;
         }
         ImGui.SetNextWindowSize(new Vector2(420, 180), ImGuiCond.FirstUseEver);
+        using var bgAlpha = TrainTheme.WindowBgAlpha(_config.WindowBgOpacity);
         if (ImGui.Begin($"{(_isS ? "S 怪记录" : "狩猎车")} · {_nativePanel}###NativeTrainTools{_rankLabel}", ref open, ImGuiWindowFlags.AlwaysAutoResize))
         {
             if (_nativePopup != null) { ImGui.OpenPopup(_nativePopup); _nativePopup = null; }
@@ -363,18 +381,12 @@ public partial class HuntTrainUI
     {
         if (!_nativeSettingsOpen || !NativePresentation || !_huntTrainWindowVisible)
             return NativeFormSnapshot.Hidden;
-        var nextCmd = _isS ? "/hhsn" : "/hhn";
         var rows = new List<NativeFormRow>
         {
-            new("h-display", "显示与坐标提示", NativeFormKind.Heading),
+            new("h-display", "显示与窗口", NativeFormKind.Heading),
             new("use-native", "使用游戏原生风格界面（取消切回原版）", NativeFormKind.Check, _config.UseNativeHuntWindows.ToString(),
                 Tooltip: "取消勾选后立即切回原版 ImGui 界面，数据与设置完全保留。"),
             new("missing", "显示未发现占位（已有记录的版本）", NativeFormKind.Check, _settings.HuntTrainShowMissingRoster.ToString()),
-            new("show-in-chat", "在本地聊天栏显示下一站坐标", NativeFormKind.Check, _showInChat.ToString()),
-            new("convert-coords", "发送时将文字坐标转为地图链接", NativeFormKind.Check, _config.ConvertTextMapCoordinates.ToString(),
-                Tooltip: "例如：红玉海 (14.4, 13.9)。此设置对 A 车和 S 车共用。"),
-            new("separate-names", "地图和 S 怪名称遇屏蔽词自动加点", NativeFormKind.Check, _config.PointMacros.SeparateFilteredHuntNames.ToString(),
-                Tooltip: "仅处理车序和宏里的名称，原始记录与地图链接保持不变。"),
 
             new("h-record", "录制与情报同步", NativeFormKind.Heading),
             new("capture-sonar", $"录制 Sonar 的 {_rankLabel} 怪", NativeFormKind.Check, _settings.HuntTrainCaptureSonar.ToString(),
@@ -389,13 +401,17 @@ public partial class HuntTrainUI
                 (_isS ? _config.SonarSyncSKills : _config.SonarSyncAKills).ToString()),
             new("death-monitor", $"自动监测 {_rankLabel} 怪死亡", NativeFormKind.Check,
                 (_isS ? _config.HuntSDeathMonitoring : _config.HuntDeathMonitoring).ToString()),
-
-            new("h-link", "传送与插件联动", NativeFormKind.Heading),
-            new("open-map", "在下一站命令中打开地图", NativeFormKind.Check, _openMap.ToString()),
-            new("teleport-cmd", $"使用 {nextCmd} 时传送到最近的水晶", NativeFormKind.Check, _teleportMeOnCommand.ToString()),
         };
         if (!_isS)
-            rows.Add(new("ipc-open", "外部导入时打开狩猎车", NativeFormKind.Check, _showTrainUIDuringIPCImport.ToString()));
+        {
+            rows.Add(new("h-link", "快捷与联动", NativeFormKind.Heading));
+            rows.Add(new("traffic-mode", "堵车模式", NativeFormKind.Check, _settings.EnableTrafficMacro.ToString(),
+                Tooltip: "默认关闭。开启后在 A 车悬浮条显示「堵车」按钮，自动发下一只怪最近大水晶等待（有分线则直接发 A 怪点位）。"));
+            rows.Add(new("auto-broadcast", "自动播报", NativeFormKind.Check, _settings.ATrainAutoBroadcast.ToString(),
+                Tooltip: "默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在 功能 → 喊话模板 → A 80%播报 修改）；降至 30% 血自动播报下一站。"));
+            rows.Add(new("click-coord-map", "点击坐标同时打开地图", NativeFormKind.Check, _settings.ClickCoordOpensMap.ToString(),
+                Tooltip: "默认开启。点击 A 怪行的「坐标」按钮时，与点击怪名一样弹出地图定位。"));
+        }
         return new(true, Array.Empty<NativeFormChoice>(), rows, "所有修改立即生效并保存", FocusRequest: _nativeSettingsFocusId);
     }
 
@@ -411,18 +427,15 @@ public partial class HuntTrainUI
                 _config.SetNativeHuntWindows(on);
                 return;
             case "missing": _settings.HuntTrainShowMissingRoster = on; break;
-            case "show-in-chat": _showInChat = on; break;
-            case "convert-coords": _config.ConvertTextMapCoordinates = on; break;
-            case "separate-names": _config.PointMacros.SeparateFilteredHuntNames = on; break;
             case "capture-sonar": _settings.HuntTrainCaptureSonar = on; break;
             case "capture-nest": _settings.HuntTrainCaptureNest = on; break;
             case "sync-kills":
                 if (_isS) _config.SonarSyncSKills = on; else _config.SonarSyncAKills = on; break;
             case "death-monitor":
                 if (_isS) _config.HuntSDeathMonitoring = on; else _config.HuntDeathMonitoring = on; break;
-            case "open-map": _openMap = on; break;
-            case "teleport-cmd": _teleportMeOnCommand = on; break;
-            case "ipc-open": if (!_isS) _showTrainUIDuringIPCImport = on; else changed = false; break;
+            case "traffic-mode": if (!_isS) _settings.EnableTrafficMacro = on; else changed = false; break;
+            case "auto-broadcast": if (!_isS) _settings.ATrainAutoBroadcast = on; else changed = false; break;
+            case "click-coord-map": if (!_isS) _settings.ClickCoordOpensMap = on; else changed = false; break;
             default: changed = false; break;
         }
         if (!changed) return;

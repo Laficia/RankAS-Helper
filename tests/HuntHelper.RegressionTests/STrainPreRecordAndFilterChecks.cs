@@ -19,6 +19,7 @@ internal static class STrainPreRecordAndFilterChecks
     [
         ("Pre-recorded S points sort descending by trigger probability when no same-world stop exists", PreRecordedSortsByProbability),
         ("Pre-recorded S points follow an existing same-world stop instead of jumping by probability", PreRecordedFollowsSameWorld),
+        ("Adding pre-recorded S preserves existing All-tab world order and manually placed head stops", PreRecordedPreservesExistingAllOrder),
         ("Live Sonar/Nest confirmation clears pre-recorded metadata and ForSharing drops it", LiveConfirmationAndSharing),
         ("S all-world filter matches 7S, 6S, 5S, 65S, 432S, Narrow-rift, Kirlirger and pre-recorded stops", AllFilterMatchesAndMenu),
         ("Pre-recorded Narrow-rift uses RiftMacro for coordinate send, next preview and next send", PreRecordedRiftUsesPointMacro),
@@ -90,6 +91,67 @@ internal static class STrainPreRecordAndFilterChecks
             (104u, 10617u),
             (101u, 10622u),
         ]));
+    }
+
+    private static void PreRecordedPreservesExistingAllOrder()
+    {
+        using var dir = new TemporaryDirectory();
+        using var mgr = NewSManager(dir);
+        // Simulate user's custom server tab order opposite to ascending WorldID (e.g. 1169 -> 1042 -> 1047 -> 1045)
+        var tabOrder = new List<uint> { 1169u, 1042u, 1047u, 1045u };
+        mgr.WorldTabOrder = () => tabOrder;
+
+        Check(mgr.AddManualLiveMob(MakeS(1169, "龙巢神殿", 10622, "狭缝", 960)) == RelayRecordResult.Added);
+        Check(mgr.AddManualLiveMob(MakeS(1042, "紫水栈桥", 10622, "狭缝", 960)) == RelayRecordResult.Added);
+        Check(mgr.AddManualLiveMob(MakeS(1047, "旅人栈桥", 13406, "水晶化身之王", 1188)) == RelayRecordResult.Added);
+        Check(mgr.AddManualLiveMob(MakeS(1045, "摩杜纳", 10617, "布弗鲁", 956)) == RelayRecordResult.Added);
+
+        // No manual row drag has happened yet (STrainOrder is all null), so All order follows WorldTabOrder.
+        Check(mgr.GetAllTrainRecords(tabOrder).Select(m => m.WorldID).SequenceEqual([1169u, 1042u, 1047u, 1045u]));
+
+        // Adding a pre-recorded S must freeze the existing tabOrder instead of resorting by numeric WorldID!
+        Check(mgr.AddManualLiveMob(MakeS(1048, "静语庄园", 10622, "狭缝", 960, preRecorded: true, prob: 45)) == RelayRecordResult.Added);
+        var afterFirst = mgr.GetAllTrainRecords(tabOrder);
+        Check(afterFirst.Select(m => m.WorldID).SequenceEqual([1169u, 1042u, 1047u, 1045u, 1048u]));
+
+        // Adding a higher-prob pre-recorded S appends before the lower-prob trailing pre-recorded stop without disturbing existing live stops.
+        Check(mgr.AddManualLiveMob(MakeS(1183, "银泪湖", 10622, "狭缝", 960, preRecorded: true, prob: 80)) == RelayRecordResult.Added);
+        var afterSecond = mgr.GetAllTrainRecords(tabOrder);
+        Check(afterSecond.Select(m => m.WorldID).SequenceEqual([1169u, 1042u, 1047u, 1045u, 1183u, 1048u]));
+
+        // Suppose the user manually drags the 45% pre-recorded stop (1048) to the very front ahead of live stops.
+        var reordered = new List<HuntTrainMob>
+        {
+            afterSecond.Single(m => m.WorldID == 1048u),
+            afterSecond.Single(m => m.WorldID == 1169u),
+            afterSecond.Single(m => m.WorldID == 1042u),
+            afterSecond.Single(m => m.WorldID == 1047u),
+            afterSecond.Single(m => m.WorldID == 1045u),
+            afterSecond.Single(m => m.WorldID == 1183u),
+        };
+        Check(mgr.ReorderSAll(tabOrder, afterSecond, reordered));
+
+        // Adding a 95% pre-recorded S must NOT jump ahead of the manually placed front stop (1048).
+        Check(mgr.AddManualLiveMob(MakeS(1180, "太阳海岸", 10622, "狭缝", 960, preRecorded: true, prob: 95)) == RelayRecordResult.Added);
+        var finalOrder = mgr.GetAllTrainRecords(tabOrder);
+        Check(finalOrder.Select(m => m.WorldID).SequenceEqual([1048u, 1169u, 1042u, 1047u, 1045u, 1180u, 1183u]));
+
+        // Adding a Sonar/unranked live stop (STrainOrder = null) followed by another pre-recorded S must also preserve tabOrder.
+        mgr.RecordTrain = true;
+        var unrankedWorld = 1179u;
+        tabOrder.Add(unrankedWorld);
+        var unranked = MakeS(unrankedWorld, "海猫茶屋", 13360, "奇里格", 1187);
+        unranked.Source = HuntRecordSource.Sonar;
+        Check(mgr.RecordRelay(unranked) == RelayRecordResult.Added);
+        var unranked2 = 1043u;
+        tabOrder.Add(unranked2);
+        var unranked2Mob = MakeS(unranked2, "琥珀原", 13360, "奇里格", 1187);
+        unranked2Mob.Source = HuntRecordSource.Sonar;
+        Check(mgr.RecordRelay(unranked2Mob) == RelayRecordResult.Added);
+        // Now adding another pre-recorded S must keep 1179 before 1043 (matching tabOrder, NOT numeric 1043 < 1179).
+        Check(mgr.AddManualLiveMob(MakeS(1192, "水晶塔", 10622, "狭缝", 960, preRecorded: true, prob: 60)) == RelayRecordResult.Added);
+        var tailIds = mgr.GetAllTrainRecords(tabOrder).Select(m => m.WorldID).ToArray();
+        Check(Array.IndexOf(tailIds, 1179u) < Array.IndexOf(tailIds, 1043u));
     }
 
     private static void LiveConfirmationAndSharing()

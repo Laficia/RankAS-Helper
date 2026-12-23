@@ -8,13 +8,16 @@ namespace HuntHelper.Utilities;
 
 public sealed class HuntPointMacroSettings
 {
-    public const int CurrentDefaultsVersion = 3;
+    public const int CurrentDefaultsVersion = 5;
     public const string DefaultTemplate = "/sh Make...狩猎..Gre..a...t..... (¦3[▓▓]<名字><flag>";
     public const string DefaultCustomMacroText = "/sh 下一站【<服务器>】<名字><flag>";
     public const string DefaultSTemplate = "/sh \uE048无\uE083\uE083下一站\uE0DA【<服务器>】<名字><flag>，请等待触发倒计时/定\uE0D2，不要抢开！\uE048";
     public const string DefaultTriggerThanksTemplate = "/sh 感谢本S的触发【<ID>@<服务器>】";
     public const string DefaultJointThanksTemplate = "/sh 感谢【<名单>】的共同触发";
     public const string DefaultCurrentCall = "/sh \uE034【<t>】这是什么库啵？原来是\uE071/\uE083级恶名精英在<pos>，血量<targethpp>\uE034";
+    public const string DefaultAAuto80Call = "/sh \uE034【<t>】这是什么库啵？原来是\uE071级恶名精英在<pos>，血量<targethpp>\uE034";
+    public const string DefaultTrafficMacro = "/sh 在这里<flag>取景一下，等等库啵！";
+    public const string DefaultTransferMacroText = "/sh 下一站\uE034【<服务器>】<水晶坐标>\uE034  <wait.3>\n/sh \uE034约5分钟后发车\uE034 <wait.3>";
     public const string DefaultRiftMacro = "/sh 请有小异亚的玩家携带小异亚前往\uE0DA<记录服务器><flag>触发";
     public const string DefaultSplitMacro = "/sh 目前S正在井喷，为了适当分流，减少跨服等待时间，接下来会多发个S点位，请大家自行选择吃什么";
     public const string DefaultQueueShoutMacro = "/sh 队尾<人数> 预计<时间>，大家请耐心等待";
@@ -73,14 +76,15 @@ public sealed class HuntPointMacroSettings
         {
             Id = DefaultTransferMacroId,
             Name = "转站宏",
-            Text = "/sh 下一站\uE034【<服务器>】\uE0BB奥阔帕恰山 ( 28.1  , 13.2 )\uE034  <wait.3>\n" +
-                   "/sh \uE034约5分钟后发车\uE034 <wait.3>",
+            Text = DefaultTransferMacroText,
         },
     ];
 
     public string TriggerThanksTemplate { get; set; } = DefaultTriggerThanksTemplate;
     public string JointThanksTemplate { get; set; } = DefaultJointThanksTemplate;
     public string CurrentCallTemplate { get; set; } = DefaultCurrentCall;
+    public string AAuto80CallTemplate { get; set; } = DefaultAAuto80Call;
+    public string TrafficMacroTemplate { get; set; } = DefaultTrafficMacro;
     public string SplitShoutTemplate { get; set; } = DefaultSplitMacro;
     public string QueueShoutTemplate { get; set; } = DefaultQueueShoutMacro;
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace, NullValueHandling = NullValueHandling.Ignore)]
@@ -203,7 +207,7 @@ public sealed class HuntPointMacroSettings
         Custom ??= new();
         Collection ??= new() { "a", "s" };
         // Seed default custom macros only once when the player has no custom macros yet.
-        // Never overwrite saved A/S templates or existing custom macros.
+        // Force-upgrade the built-in 转站宏 to the dynamic <水晶坐标> template once in v5.
         if (Custom.Count == 0)
         {
             Custom.AddRange(CreateDefaultCustomMacros());
@@ -216,6 +220,13 @@ public sealed class HuntPointMacroSettings
                 foreach (var id in DefaultCustomCollectionIds)
                     if (!Collection.Contains(id)) Collection.Add(id);
             }
+        }
+        else if (DefaultsVersion < 5)
+        {
+            var transfer = Custom.FirstOrDefault(m => m.Id == DefaultTransferMacroId)
+                ?? Custom.FirstOrDefault(m => string.Equals(m.Name?.Trim(), "转站宏", StringComparison.Ordinal));
+            if (transfer != null)
+                transfer.Text = DefaultTransferMacroText;
         }
         DefaultsVersion = CurrentDefaultsVersion;
         return true;

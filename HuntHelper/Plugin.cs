@@ -45,6 +45,7 @@ namespace HuntHelper
         private const string KirlirgerCommand = "/hhos";
         private const string SSMinionCommand = "/hhss";
         private const string TriggerPresetsCommand = "/hhtrigger";
+        private const string QuickBarCommand = "/hhbar";
         private const string DebugCommand = "/hhdebug";
         [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
         private ICommandManager CommandManager { get; init; }
@@ -75,6 +76,7 @@ namespace HuntHelper
         private SSMinionBroadcastManager SSMinionBroadcast { get; init; }
         private BearSKillClient BearSKills { get; init; }
         private STrainKillVerifier SKillVerifier { get; init; }
+        private ATrainAutoBroadcaster AAutoBroadcaster { get; init; }
         private IPlayerState PlayerState { get; init; }
         private SonarChatRecorder SonarRecorder { get; init; }
         private EorzeaChatClock EorzeaClock { get; init; }
@@ -159,7 +161,19 @@ namespace HuntHelper
 
             var trainPath = Path.Combine(pluginInterface.ConfigDirectory.FullName, "HuntTrain.json");
             LegacyDataMigration.CopyTrainIfMissing(trainPath, PluginDir);
-            TrainManager = new TrainManager(chatGui, gameGui, trainPath, playerState, defaultARankMapOrder: true);
+            TrainManager = new TrainManager(chatGui, gameGui, trainPath, playerState, defaultARankMapOrder: true)
+            {
+                ManualOrderWorlds = Configuration.ManuallyOrderedWorlds ??= new(),
+                ManualOrderChanged = Configuration.Save,
+                RouteCrystalPoints = territory =>
+                {
+                    var all = TeleportManager.GetPatrolCrystals(territory).Where(c => c.Position.X > 0.5f && c.Position.Y > 0.5f).ToList();
+                    if (all.Count == 0) return Array.Empty<Vector2>();
+                    var unlocked = aeth.Select(x => x.AetheryteId).ToHashSet();
+                    var list = all.Where(c => unlocked.Contains(c.AetheryteID)).Select(c => c.Position).ToArray();
+                    return list.Length > 0 ? list : all.Select(c => c.Position).ToArray();
+                },
+            };
             MapDataManager = new MapDataManager(Path.Combine(pluginInterface.AssemblyLocation.Directory?.FullName!, @"Data\SpawnPointData.json"));
             HuntManager = new HuntManager(pluginInterface, TrainManager, chatGui, flyTextGui, Configuration.TTSVolume,
                 MapHelpers.GetHuntTerritories(MapDataManager.SpawnPointsList.Select(m => (uint)m.MapID)));
@@ -175,7 +189,10 @@ namespace HuntHelper
                     .Where(a => unlocked.Contains(a.AetheryteID)).Select(a => a.Position).ToArray();
             };
             SRankManager = new TrainManager(chatGui, gameGui, Path.Combine(pluginInterface.ConfigDirectory.FullName,"SRankTrain.json"),
-                playerState, mob => HuntManager.GetSRankVersion(mob.MobID).HasValue);
+                playerState, mob => HuntManager.GetSRankVersion(mob.MobID).HasValue)
+            {
+                WorldTabOrder = () => Configuration.SRankTrain.HuntTrainWorldTabOrder ??= new(),
+            };
             EorzeaClock = new EorzeaChatClock(chatGui);
 
             MapUi = new MapUI(this.Configuration, clientState, playerState, objectTable, HuntManager, MapDataManager, gameGui);
@@ -218,7 +235,23 @@ namespace HuntHelper
             {
                 FormatName = GameHuntNameMask.Create(scanner, clientState, pluginLog),
                 IsCurrentTarget = mob => targets.Target is IBattleNpc npc &&
-                    npc.NameId == mob.MobID && npc.Name.TextValue == mob.Name
+                    npc.NameId == mob.MobID && npc.Name.TextValue == mob.Name,
+                ResolveNearestCrystal = (territory, mobPos) =>
+                {
+                    var all = TeleportManager.GetPatrolCrystals(territory).Where(c => c.Position.X > 0.5f && c.Position.Y > 0.5f).ToList();
+                    if (all.Count == 0) return null;
+                    var unlocked = aeth.Select(x => x.AetheryteId).ToHashSet();
+                    var candidates = all.Where(c => unlocked.Contains(c.AetheryteID)).ToList();
+                    if (candidates.Count == 0) candidates = all;
+                    var best = candidates[0].Position;
+                    var bestDist = Vector2.DistanceSquared(mobPos, best);
+                    for (int i = 1; i < candidates.Count; i++)
+                    {
+                        var d = Vector2.DistanceSquared(mobPos, candidates[i].Position);
+                        if (d < bestDist) { bestDist = d; best = candidates[i].Position; }
+                    }
+                    return best;
+                },
             };
             PointMacroUI = new HuntPointMacroUI(Configuration.PointMacros, Configuration.Save, () => PointMacros.Busy, () => PointMacros.Status, PointMacros.Cancel,
                 (text, rank) => PointMacros.SendTemplate(text, (rank == "S" ? SRankUI : HuntTrainUI)?.SelectedMacroMob, rank),
@@ -238,9 +271,54 @@ namespace HuntHelper
             };
             PointMacroUI.ReadRiftMacro = () => Configuration.RiftMacro;
             PointMacroUI.WriteRiftMacro = Configuration.SaveRiftMacro;
+            PointMacroUI.GetClickCoordOpensMap = () => Configuration.ClickCoordOpensMap;
+            PointMacroUI.SetClickCoordOpensMap = value => { Configuration.ClickCoordOpensMap = value; Configuration.Save(); };
+            PointMacroUI.GetShowQuickBar = rank => (rank == "S" ? Configuration.SRankTrain : Configuration).ShowQuickBar;
+            PointMacroUI.SetShowQuickBar = (rank, value) => { (rank == "S" ? Configuration.SRankTrain : Configuration).ShowQuickBar = value; Configuration.Save(); };
+            PointMacroUI.GetQuickBarOpacity = _ => Configuration.WindowBgOpacity;
+            PointMacroUI.SetQuickBarOpacity = (_, value) => { Configuration.WindowBgOpacity = Math.Clamp(value, 0.15f, 1.0f); Configuration.Save(); };
+            PointMacroUI.GetEnableTrafficMacro = () => Configuration.EnableTrafficMacro;
+            PointMacroUI.SetEnableTrafficMacro = value => { Configuration.EnableTrafficMacro = value; Configuration.Save(); };
+            AAutoBroadcaster = new ATrainAutoBroadcaster(
+                () => Configuration.ATrainAutoBroadcast,
+                () => PointMacros.Busy,
+                () => clientState.IsLoggedIn && playerState.IsLoaded && objectTable.LocalPlayer != null &&
+                      !condition[ConditionFlag.BetweenAreas] && !condition[ConditionFlag.BetweenAreas51] && !condition[ConditionFlag.LoggingOut],
+                () => (playerState.CurrentWorld.RowId, (uint)clientState.TerritoryType, MapHelpers.CurrentInstance),
+                () => TrainManager.GetTrainRecords(playerState.CurrentWorld.RowId),
+                () =>
+                {
+                    var list = new System.Collections.Generic.List<LiveAMobState>();
+                    foreach (var obj in objectTable)
+                    {
+                        if (obj is IBattleNpc npc && HuntManager.GetARankVersion(npc.NameId).HasValue && npc.MaxHp > 1)
+                            list.Add(new LiveAMobState(npc.NameId, npc.CurrentHp * 100.0 / npc.MaxHp, npc.IsDead || npc.CurrentHp == 0));
+                    }
+                    return list;
+                },
+                () => targets.Target is IBattleNpc targetNpc ? targetNpc.NameId : 0u,
+                (mob, hp, isTarget) => PointMacros.SendAAuto80Call(mob, hp, isTarget),
+                next => PointMacros.Send(next, "A"),
+                deadMob => TrainManager.SetDead(deadMob, true));
             HuntTrainUI = new HuntTrainUI(TrainManager, Configuration, NavigationManager, Automation, HuntFinderUI.ToggleWindow, MapUi.ToggleWindow, () => Automation.Session.Active,
                 () => Automation.Session.Stop(), mob => HuntManager.GetARankVersion(mob.MobID), HuntManager.ARankRoster,
                 relayStatus: () => SonarRecorder.CombinedAStatus, toggleOther: () => SRankUI?.ToggleWindow(), macros: PointMacros, toggleMacros: () => PointMacroUI.ToggleWindow("A"));
+            HuntTrainUI.ReadALiveHp = (territory, mobId) => AAutoBroadcaster.GetLiveHp(territory, mobId);
+            HuntTrainUI.MacroLibrary = PointMacroUI.Library;
+            HuntTrainUI.UseQuickBarMacro = (entry, targetMob) =>
+            {
+                if (entry.CopyOnly)
+                {
+                    if (HuntPointMacro.TryRenderNativeText(entry.Text, targetMob, "A", playerState.CurrentWorld.RowId, out var text, PointMacros.DisplayName))
+                    {
+                        try { Dalamud.Bindings.ImGui.ImGui.SetClipboardText(text); HuntTrainUI.SetActionMessage($"已复制「{entry.Name}」"); }
+                        catch { HuntTrainUI.SetActionMessage("剪贴板写入失败"); }
+                    }
+                    return;
+                }
+                if (PointMacros.Busy) return;
+                PointMacros.SendTemplate(entry.SendText, targetMob ?? HuntTrainUI.SelectedMacroMob, entry.SendRank("A"));
+            };
             HuntTrainUI.OpenARecording = () => HuntFinderUI.OpenRecording(
                 (worlds, version) => TrainManager.StartManualARecording(worlds, version, HuntManager.GetARankVersion));
             HuntTrainUI.CompactRelayStatus = () => SonarRecorder.CompactAStatus;
@@ -249,6 +327,21 @@ namespace HuntHelper
                 () => SonarRecorder.CombinedSStatus, HuntTrainUI.ToggleWindow, PointMacros, () => PointMacroUI.ToggleWindow("S"));
             SRankUI.RequestLiveSync = () => SonarRecorder.TriggerManualSync(sRank: true, Environment.TickCount64);
             SRankUI.CompactRelayStatus = () => SonarRecorder.CompactSStatus;
+            SRankUI.MacroLibrary = PointMacroUI.Library;
+            SRankUI.UseQuickBarMacro = (entry, targetMob) =>
+            {
+                if (entry.CopyOnly)
+                {
+                    if (HuntPointMacro.TryRenderNativeText(entry.Text, targetMob, "S", playerState.CurrentWorld.RowId, out var text, PointMacros.DisplayName))
+                    {
+                        try { Dalamud.Bindings.ImGui.ImGui.SetClipboardText(text); SRankUI.SetActionMessage($"已复制「{entry.Name}」"); }
+                        catch { SRankUI.SetActionMessage("剪贴板写入失败"); }
+                    }
+                    return;
+                }
+                if (PointMacros.Busy) return;
+                PointMacros.SendTemplate(entry.SendText, targetMob ?? SRankUI.SelectedMacroMob, entry.SendRank("S"));
+            };
             BearSKills = new BearSKillClient();
             SKillVerifier = new STrainKillVerifier(
                 SRankManager,
@@ -374,6 +467,7 @@ namespace HuntHelper
             CommandManager.AddHandler(KirlirgerCommand, new CommandInfo((_, _) => SRankUI.RiftWindow?.OpenTab(PointCenterTab.Kirlirger, playerState.CurrentWorld.RowId, toggleIfSameOpen: true)) { HelpMessage = "打开奥山奇里格全服进度与共享薄雾天气窗口" });
             CommandManager.AddHandler(SSMinionCommand, new CommandInfo((_, _) => SRankUI.RiftWindow?.OpenTab(PointCenterTab.SSMinion, playerState.CurrentWorld.RowId, toggleIfSameOpen: true)) { HelpMessage = "打开 SS 前置小怪与 SS 本体固定位置播报面板" });
             CommandManager.AddHandler(TriggerPresetsCommand, new CommandInfo((_, _) => PointMacroUI.ToggleTriggerPresetsWindow()) { HelpMessage = "打开触发人预填排序与历史记录管理模块" });
+            CommandManager.AddHandler(QuickBarCommand, new CommandInfo(ToggleQuickBarCommand) { HelpMessage = "切换 A/S 车快捷悬浮条（/hhbar、/hhbar a、/hhbar s）" });
 
             // Some CN font atlases trim the first stroke of 复. Load only these four
             // glyphs for the S conductor button. Push falls back to the active font if unavailable.
@@ -460,6 +554,7 @@ namespace HuntHelper
             CommandManager.RemoveHandler(KirlirgerCommand);
             CommandManager.RemoveHandler(SSMinionCommand);
             CommandManager.RemoveHandler(TriggerPresetsCommand);
+            CommandManager.RemoveHandler(QuickBarCommand);
 
             HuntManager.Dispose();
             TrainManager.Dispose();
@@ -562,6 +657,20 @@ namespace HuntHelper
         private void GetNextMobAetheryteCommand(string _, string __) => HuntTrainUI.GetNextMobNearestAetheryte();
         private void CounterWindowCommand(string _, string __) => CounterUI.WindowVisible = !CounterUI.WindowVisible;
         private void SpawnPointWindowCommand(string _, string __) => SpawnPointFinderUI.WindowVisible = !SpawnPointFinderUI.WindowVisible;
+        private void ToggleQuickBarCommand(string _, string args)
+        {
+            var mode = args.Trim().ToLowerInvariant();
+            HuntTrainSettings target = mode switch
+            {
+                "a" => Configuration,
+                "s" => Configuration.SRankTrain,
+                _ => SRankUI.HuntTrainWindowVisible && !HuntTrainUI.HuntTrainWindowVisible
+                    ? Configuration.SRankTrain
+                    : Configuration,
+            };
+            target.ShowQuickBar = !target.ShowQuickBar;
+            Configuration.Save();
+        }
 
         private void SaveNativeSize(string rank, Vector2 size)
         {
@@ -589,15 +698,18 @@ namespace HuntHelper
             NativeTrains.Drain(HuntTrainUI, SRankUI, HuntFinderUI, PointMacroUI, _saveNativeSize);
             var native = Configuration.UseNativeHuntWindows && !NativeTrains.Failed;
             if (native && !_lastNativeEnabled) _nextNativeSnapshot = 0;
+            if (!native && _lastNativeEnabled) NativeTrains.HideAll();
             _lastNativeEnabled = native;
             HuntTrainUI.NativePresentation = SRankUI.NativePresentation = HuntFinderUI.NativePresentation = PointMacroUI.NativePresentation = native;
             TrainTheme.SetNativeSurface(native, NativeTrains.ActiveColorTheme, NativeTrains.IsLightGameTheme);
+            TrainTheme.SharedWindowBgOpacity = Math.Clamp(Configuration.WindowBgOpacity, 0.15f, 1.0f);
             // Recording runs even when the map is closed, collapsed, or fails to draw.
             // Keep train mutations on the same UI tick as row/menu operations.
             SonarRecorder.TickSRecording(Environment.TickCount64);
             if (SKillVerifier.Drain() is { } verifyOutcome)
                 SRankUI.SetActionMessage(verifyOutcome.Message);
             ScanHuntTrain();
+            AAutoBroadcaster.Tick(Environment.TickCount64);
             ScanLivingSSMinion();
             Automation.Tick();
             try
@@ -624,6 +736,8 @@ namespace HuntHelper
                 HuntFinderPreviewUI.Draw(preview, preview == null ? null : Automation.GetPreviewMapImage(preview.Territory)?.Handle,
                     Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
                 PointMacroUI.Draw();
+                HuntTrainUI.DrawQuickBar();
+                SRankUI.DrawQuickBar();
                 CounterUI.Draw();
                 SpawnPointFinderUI.Draw();
                 PointerUI.Draw();

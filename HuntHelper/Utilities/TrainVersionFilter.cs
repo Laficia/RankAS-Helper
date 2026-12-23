@@ -78,6 +78,69 @@ public static class STrainAllFilterHelper
     }
 }
 
+public enum ATrainAllFilter
+{
+    All,
+    V7A,
+    V6A,
+    V5A,
+    V4A,
+    V65A,
+    Other,
+}
+
+public static class ATrainAllFilterHelper
+{
+    public static readonly ATrainAllFilter[] AllValues =
+    [
+        ATrainAllFilter.All,
+        ATrainAllFilter.V7A,
+        ATrainAllFilter.V6A,
+        ATrainAllFilter.V5A,
+        ATrainAllFilter.V4A,
+        ATrainAllFilter.V65A,
+        ATrainAllFilter.Other,
+    ];
+
+    public static string Label(ATrainAllFilter filter) => filter switch
+    {
+        ATrainAllFilter.V7A => "7A",
+        ATrainAllFilter.V6A => "6A",
+        ATrainAllFilter.V5A => "5A",
+        ATrainAllFilter.V4A => "4A",
+        ATrainAllFilter.V65A => "65A",
+        ATrainAllFilter.Other => "其他",
+        _ => "全部",
+    };
+
+    public static string ChipLabel(ATrainAllFilter filter) => filter switch
+    {
+        ATrainAllFilter.All => "全部",
+        _ => $"全部·{Label(filter)}",
+    };
+
+    public static bool Matches(int? version, ATrainAllFilter filter) => filter switch
+    {
+        ATrainAllFilter.All => true,
+        ATrainAllFilter.V7A => version == 7,
+        ATrainAllFilter.V6A => version == 6,
+        ATrainAllFilter.V5A => version == 5,
+        ATrainAllFilter.V4A => version == 4,
+        ATrainAllFilter.V65A => version is 5 or 6,
+        ATrainAllFilter.Other => version is not (4 or 5 or 6 or 7),
+        _ => true,
+    };
+
+    public static int CountMatches(IReadOnlyList<HuntTrainMob> records, Func<HuntTrainMob, int?> versionOf, ATrainAllFilter filter)
+    {
+        if (filter == ATrainAllFilter.All) return records.Count;
+        var count = 0;
+        for (var i = 0; i < records.Count; i++)
+            if (Matches(versionOf(records[i]), filter)) count++;
+        return count;
+    }
+}
+
 /// <summary>Filters a server's existing records without changing their storage or indices.</summary>
 public sealed class TrainVersionFilter
 {

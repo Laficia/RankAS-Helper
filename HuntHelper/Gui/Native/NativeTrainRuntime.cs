@@ -65,6 +65,32 @@ internal sealed class NativeTrainRuntime : IDisposable
         framework.Update += OnUpdate;
     }
 
+    internal void HideAll()
+    {
+        static void ClearTrainSlot(Slot slot)
+        {
+            if (Volatile.Read(ref slot.Snapshot) is { } prev)
+                Volatile.Write(ref slot.Snapshot, prev with { Visible = false, Clear = null });
+            slot.ClearToken = null;
+            slot.ClearClosed = false;
+            slot.UserClosed = false;
+            slot.ClearWindow?.CloseFromModel();
+            slot.Window?.CloseFromModel();
+        }
+        static void ClearFormSlot(FormSlot slot)
+        {
+            Volatile.Write(ref slot.Snapshot, NativeFormSnapshot.Hidden);
+            slot.UserClosed = false;
+            slot.Window?.CloseFromModel();
+        }
+        ClearTrainSlot(a);
+        ClearTrainSlot(s);
+        ClearFormSlot(finder);
+        ClearFormSlot(macro);
+        ClearFormSlot(aSettings);
+        ClearFormSlot(sSettings);
+    }
+
     internal void Publish(NativeTrainSnapshot aSnapshot, NativeTrainSnapshot sSnapshot, NativeFormSnapshot finderSnapshot, NativeFormSnapshot macroSnapshot,
         NativeFormSnapshot? aSettingsSnapshot = null, NativeFormSnapshot? sSettingsSnapshot = null)
     {

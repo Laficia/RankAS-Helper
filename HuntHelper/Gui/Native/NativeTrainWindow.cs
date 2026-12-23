@@ -229,16 +229,17 @@ internal sealed partial class NativeTrainWindow : NativePersistentAddon
         var header = sHeader?.ContentNode ?? body;
 
         allWorldsTab = NativeUiStyle.Tab(header, "全部", () => Send(NativeTrainAction.AllWorlds));
-        allWorldsTab.TextTooltip = sRank ? "查看全部 S 怪，长按怪名可跨服调整车序；右键筛选 7S / 6S / 5S / 65S / 432S / 狭缝 / 奥山 / 预录点位S" : "按服务器标签顺序查看全部已录入的怪物";
-        if (sRank)
-            unsafe
+        allWorldsTab.TextTooltip = sRank
+            ? "查看全部 S 怪，长按怪名可跨服调整车序；右键筛选 7S / 6S / 5S / 65S / 432S / 狭缝 / 奥山 / 预录点位S"
+            : "按服务器标签顺序查看全部已录入的 A 怪；右键筛选 7A / 6A / 5A / 4A / 65A / 其他";
+        unsafe
+        {
+            allWorldsTab.AddEvent(AtkEventType.MouseDown, (_, _, _, _, data) =>
             {
-                allWorldsTab.AddEvent(AtkEventType.MouseDown, (_, _, _, _, data) =>
-                {
-                    if (data != null && data->MouseData.ButtonId == 1 && snapshot?.SAllFilters is { Count: > 0 } filters)
-                        ShowContext(new(data->MouseData.PosX, data->MouseData.PosY), NativeTrainMenus.SAllFilter(snapshot.World, filters));
-                });
-            }
+                if (data != null && data->MouseData.ButtonId == 1 && snapshot?.SAllFilters is { Count: > 0 } filters)
+                    ShowContext(new(data->MouseData.PosX, data->MouseData.PosY), NativeTrainMenus.SAllFilter(snapshot.World, filters));
+            });
+        }
         worldTabRule = NativeUiStyle.Divider(header);
 
         if (sHeader != null)
@@ -278,6 +279,7 @@ internal sealed partial class NativeTrainWindow : NativePersistentAddon
         AddCloseLockButton();
         AddTitleConfigButton("打开狩猎车设置", () => Send(NativeTrainAction.Settings));
         AddTitleSmallButton(sRank ? "A车" : "S车", sRank ? "打开或切换至 A 车窗口" : "打开或切换至 S 车窗口", () => Send(NativeTrainAction.OtherRank));
+        AddTitleSmallButton2("原版", "切回原版 ImGui 界面", () => Send(NativeTrainAction.SwitchLegacy));
         setup = true; Layout();
     }
 
@@ -306,7 +308,9 @@ internal sealed partial class NativeTrainWindow : NativePersistentAddon
             choices.Insert(3, new("点位中心", new(NativeTrainAction.NarrowRift, snapshot.World)));
             choices.Insert(6, new("仅核对击杀（不删除）", new(NativeTrainAction.ClearDead, snapshot.World, Value: true)));
         }
+        choices.Add(new("快捷悬浮条（/hhbar）", new(NativeTrainAction.ToggleQuickBar, snapshot.World)));
         choices.Add(new(sRank ? "切换到 A 车" : "切换到 S 车", new(NativeTrainAction.OtherRank, snapshot.World)));
+        choices.Add(new("切回原版窗口", new(NativeTrainAction.SwitchLegacy, snapshot.World)));
         var scale = InternalAddon == null ? 1 : MathF.Max(.1f, InternalAddon->Scale);
         var anchor = more.ScreenPosition + new Vector2(0, (more.Height + 3) * scale);
         ShowContext(anchor, choices);
@@ -344,11 +348,12 @@ internal sealed partial class NativeTrainWindow : NativePersistentAddon
         }
 
         const float tabHeight = 24f;
-        var allText = snapshot!.Rank == "S" ? snapshot.AllFilterLabel : "全部";
-        var allW = snapshot.Rank == "S" ? Math.Clamp(MeasureCompactWidth(allText, 24), 60, width) : 60f;
+        var allText = snapshot!.AllFilterLabel;
+        var allW = Math.Clamp(MeasureCompactWidth(allText, 24), 60, width);
         allWorldsTab!.String = allText;
-        if (snapshot.Rank == "S")
-            allWorldsTab.TextTooltip = $"当前筛选：{allText}\n左键查看全部 S 怪（长按怪名可跨服调整车序）；右键筛选 7S / 6S / 5S / 65S / 432S / 狭缝 / 奥山 / 预录点位S";
+        allWorldsTab.TextTooltip = snapshot.Rank == "S"
+            ? $"当前筛选：{allText}\n左键查看全部 S 怪（长按怪名可跨服调整车序）；右键筛选 7S / 6S / 5S / 65S / 432S / 狭缝 / 奥山 / 预录点位S"
+            : $"当前筛选：{allText}\n左键查看全部 A 怪；右键筛选 7A / 6A / 5A / 4A / 65A / 其他";
         Place(allWorldsTab, 0, y, allW, tabHeight);
         NativeUiStyle.StyleTab(allWorldsTab, snapshot.AllWorlds);
 

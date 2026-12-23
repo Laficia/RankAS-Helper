@@ -38,6 +38,7 @@ internal static partial class Program
             .. STrainKillVerifierChecks.Tests.Select(t => (t.Name, Sync(t.Run))),
             .. WorldTravelQueueChecks.Tests.Select(t => (t.Name, Sync(t.Run))),
             .. STrainPreRecordAndFilterChecks.Tests.Select(t => (t.Name, Sync(t.Run))),
+            .. ATrainEnhancementsChecks.Tests.Select(t => (t.Name, Sync(t.Run))),
             ("Nest single-page history only returns confirmed recent A kills", Sync(NestKillChecks)),
             ("Nest snapshot accepts only fresh live A and S reports and separates kill evidence by rank", Sync(NestLiveChecks)),
             ("S public ET binds to the current station through chat, reporting and manual advancement", Sync(PublicEtIntegration)),

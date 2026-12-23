@@ -42,7 +42,7 @@ public static class SSMinionCatalog
         "/sh ■■■3号■■■<flag3> <wait.2>\n" +
         "/sh ■■■4号■■■<flag4>";
 
-    public const string DefaultBossMacro = "/sh <名字>位置<flag>";
+    public const string DefaultBossMacro = "/sh \uE083\uE083<名字>位置<flag>";
 
     private static readonly Regex NumberedFlagRegex = new(@"<flag([1-4])>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 

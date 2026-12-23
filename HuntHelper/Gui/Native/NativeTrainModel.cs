@@ -83,6 +83,8 @@ internal enum NativeTrainAction
     ThankTrigger,
     AllFilter,
     LeaderCoords,
+    SwitchLegacy,
+    ToggleQuickBar,
 }
 
 internal sealed record NativeClearSnapshot(string Token, string Rank, string Scope, int Count, int WorldCount, bool AllWorlds);

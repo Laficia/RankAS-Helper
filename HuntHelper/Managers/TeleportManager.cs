@@ -1,6 +1,7 @@
-﻿using Dalamud.Plugin.Ipc.Exceptions;
+using Dalamud.Plugin.Ipc.Exceptions;
 using HuntHelper.Managers.Hunts.Models;
 using HuntHelper.Utilities;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -271,4 +272,11 @@ public unsafe class TeleportManager
         }
         return aetheryte;
     }
+
+    /// <summary>
+    /// Computes a coordinate slightly offset from an aetheryte toward the hunt mob so the
+    /// chat map flag stays right next to the crystal without blocking clicks on the crystal icon.
+    /// </summary>
+    public static Vector2 OffsetNearAetheryte(Vector2 crystalPos, Vector2 mobPos, float offsetUnits = 0.45f) =>
+        HuntPointMacro.OffsetNearAetheryte(crystalPos, mobPos, offsetUnits);
 }

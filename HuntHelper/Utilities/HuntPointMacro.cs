@@ -2,19 +2,20 @@ using HuntHelper.Managers.Hunts.Models;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using System.Text.RegularExpressions;
 
 namespace HuntHelper.Utilities;
 
-public sealed record HuntMacroPart(string Text, bool IsFlag = false, int WaitSeconds = 0, bool IsRecordValue = false);
+public sealed record HuntMacroPart(string Text, bool IsFlag = false, int WaitSeconds = 0, bool IsRecordValue = false, bool IsCrystalFlag = false);
 
 /// <summary>Pure template expansion. Values come from the clicked record, never the player's map flag.</summary>
 public static class HuntPointMacro
 {
     private const string RecordTokenPattern = @"<记录服务器>|<服务器>|<sever>|<world>|<名字>|<name>|<等级>|<lv>|<rank>|<地图>|<map>|<分线>|<ins>|<instance>";
     private static readonly Regex RecordTokens = new(RecordTokenPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex Tokens = new("<flag>|" + RecordTokenPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Tokens = new("<flag>|<水晶坐标>|<大水晶坐标>|<水晶flag>|" + RecordTokenPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex RemovedCoordinates = new(@"<x>|<y>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Channel = new(@"^/(?:p|party|sh|shout|s|say|y|yell|a|alliance|fc|freecompany|e|echo|l[1-8]?|linkshell[1-8]?|cwl[1-8]?|cwlinkshell[1-8]?)\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex WaitMarkers = new(@"<\s*wait[^>]*(?:>|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -35,6 +36,20 @@ public static class HuntPointMacro
         });
 
     public static bool IsChatCommand(string command) => Channel.IsMatch(command + " ");
+
+    /// <summary>
+    /// Computes a coordinate slightly offset from an aetheryte toward the hunt mob so the
+    /// chat map flag stays right next to the crystal without blocking clicks on the crystal icon.
+    /// </summary>
+    public static Vector2 OffsetNearAetheryte(Vector2 crystalPos, Vector2 mobPos, float offsetUnits = 0.45f)
+    {
+        var delta = mobPos - crystalPos;
+        var len = delta.Length();
+        var dir = len > 0.01f ? delta / len : new Vector2(1f, 0f);
+        return new Vector2(
+            Math.Clamp(crystalPos.X + dir.X * offsetUnits, 1.0f, 41.0f),
+            Math.Clamp(crystalPos.Y + dir.Y * offsetUnits, 1.0f, 41.0f));
+    }
     private static int WaitSeconds(string digits)
     {
         digits = digits.TrimStart('0');
@@ -122,11 +137,12 @@ public static class HuntPointMacro
                 var target = mob!; // A token-bearing template requires a valid record above.
                 if (token.Index > start) parts.Add(new(line[start..token.Index]));
                 var key = token.Value.ToLowerInvariant();
-                var flag = key == "<flag>";
+                var isCrystalFlag = key is "<水晶坐标>" or "<大水晶坐标>" or "<水晶flag>";
+                var flag = key == "<flag>" || isCrystalFlag;
                 var value = flag ? "" : RecordValue(key, target, rank, currentWorld, IsChatCommand(line) ? formatName : null)
                     ?? throw new ArgumentException("所选记录的服务器或怪物字段无效，请重新选择记录");
                 if (value.Any(char.IsControl)) throw new ArgumentException("记录包含无效控制字符");
-                parts.Add(new(value, flag, IsRecordValue: !flag));
+                parts.Add(new(value, flag, IsRecordValue: !flag, IsCrystalFlag: isCrystalFlag));
                 start = token.Index + token.Length;
             }
             if (start < line.Length) parts.Add(new(line[start..]));

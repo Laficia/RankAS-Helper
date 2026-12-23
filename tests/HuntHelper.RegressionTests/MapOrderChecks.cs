@@ -89,7 +89,7 @@ internal static class MapOrderChecks
     {
         using var f=new Fixture();f.M.AddMob(Mob(621));
         foreach(var (id,line) in new(uint,uint)[]{(1,2),(2,1),(1,1),(2,2)})f.M.AddMob(Mob(620,id,line));
-        Check(f.M.HuntTrain.Take(4).Select(m=>(m.MobID,m.Instance)).SequenceEqual(new(uint,uint)[]{(1,2),(2,1),(1,1),(2,2)}));
+        Check(f.M.HuntTrain.Take(4).Select(m=>(m.MobID,m.Instance)).SequenceEqual(new(uint,uint)[]{(2,1),(1,1),(1,2),(2,2)}));
         f.M.AddMob(Mob(620,1,2));Check(f.M.HuntTrain.Count==5 && f.M.HuntTrain[4].TerritoryID==621);
     }
     private static void ImportAndS()

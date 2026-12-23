@@ -12,6 +12,15 @@ public sealed partial class HuntPointMacroUI
 {
     internal bool NativePresentation { get; set; }
     internal Action? OpenNativeUi { get; set; }
+    internal Func<bool>? GetClickCoordOpensMap { get; set; }
+    internal Action<bool>? SetClickCoordOpensMap { get; set; }
+    internal Func<string, bool>? GetShowQuickBar { get; set; }
+    internal Action<string, bool>? SetShowQuickBar { get; set; }
+    internal Func<string, float>? GetQuickBarOpacity { get; set; }
+    internal Action<string, float>? SetQuickBarOpacity { get; set; }
+    internal Func<bool>? GetEnableTrafficMacro { get; set; }
+    internal Action<bool>? SetEnableTrafficMacro { get; set; }
+    internal HuntMacroLibrary Library => _library;
     private readonly HuntMacroLibrary _library;
     private readonly Action _save, _cancel;
     private readonly Func<bool> _busy;
@@ -24,13 +33,14 @@ public sealed partial class HuntPointMacroUI
     private readonly Dictionary<string, (string Name, string Text)> _drafts = new();
     private bool _open;
     private bool _expandOnOpen;
-    private const string VariableHelpText = "HHT 变量：<服务器>/<sever>  <名字>/<name>  <地图>/<map>  <等级>/<lv>  <分线>/<ins>  <flag>  <wait.数字>";
+    private const string VariableHelpText = "HHT 变量：<服务器>/<sever>  <名字>/<name>  <地图>/<map>  <等级>/<lv>  <分线>/<ins>  <flag>  <水晶坐标>  <wait.数字>";
     private const string GameCommandHelpText = "游戏实时替换：<t> 目标  <targethpp> 目标血量  <pos> 位置  <hpp> 自身血量  <me> ｜命令：/ac /target /mount /mk /wait 2";
     private const string GameCommandHelpTooltip = "普通游戏命令与 <t>、<targethpp>、<pos>、<hpp>、<me>、<se.1> 等由游戏在发送时实时替换，HHT 保持原样。\n注意：<t>、<targethpp> 取当前选中目标，<pos> 取玩家当前位置；怪物记录点位请用 <flag>。\n/micon、/merror、/mlock 等宏栏专用命令会在发送前提示，请通过游戏宏栏执行。";
     private static readonly (string Token, string Tip)[] CustomQuickTokens =
     [
         ("<名字>", "插入记录怪物名（HHT 替换）"),
         ("<flag>", "插入记录点位链接（HHT 替换）"),
+        ("<水晶坐标>", "最近大水晶附近点位（略微错开不挡点击）"),
         ("<t>", "当前选中目标（发送时由游戏替换）"),
         ("<targethpp>", "当前目标血量%（发送时由游戏替换）"),
         ("<pos>", "玩家当前位置（发送时由游戏替换）"),
@@ -109,6 +119,7 @@ public sealed partial class HuntPointMacroUI
         ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, minimum);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(14, 12) * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6, 4.5f) * scale);
+        using var bgAlpha = TrainTheme.WindowBgAlpha(GetQuickBarOpacity?.Invoke(_openedFromRank) ?? 1f);
         if (ImGui.Begin(WindowTitle, ref _open))
         {
             var actionTone = new TrainTheme(TrainButtonTone.Action);
@@ -131,6 +142,47 @@ public sealed partial class HuntPointMacroUI
             if (HeaderButton("预填触发", _presetWindow.IsOpen)) ToggleTriggerPresetsWindow();
             var presetBounds = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
             if (_busy() && HeaderButton("取消发送", true)) _cancel();
+            if (GetShowQuickBar != null || (_openedFromRank == "A" && (GetClickCoordOpensMap != null || GetEnableTrafficMacro != null)))
+            {
+                if (GetShowQuickBar != null)
+                {
+                    var showBar = GetShowQuickBar(_openedFromRank);
+                    if (ImGui.Checkbox($"{_openedFromRank}车悬浮条", ref showBar))
+                        SetShowQuickBar?.Invoke(_openedFromRank, showBar);
+                    if (ImGui.IsItemHovered())
+                        TextTooltip($"开关 {_openedFromRank} 车快捷悬浮条（主界面 A/S 车按钮旁也可快捷切换，命令 /hhbar）");
+                }
+                if (_openedFromRank == "A" && GetClickCoordOpensMap != null)
+                {
+                    if (GetShowQuickBar != null) ImGui.SameLine(0, 10f * scale);
+                    var openMapOnCoord = GetClickCoordOpensMap();
+                    if (ImGui.Checkbox("点坐标开图", ref openMapOnCoord))
+                        SetClickCoordOpensMap?.Invoke(openMapOnCoord);
+                    if (ImGui.IsItemHovered())
+                        TextTooltip("点击 A 怪行的「坐标」按钮时，与点击怪名一样弹出地图定位（默认开启）");
+                }
+                if (_openedFromRank == "A" && GetEnableTrafficMacro != null)
+                {
+                    ImGui.SameLine(0, 10f * scale);
+                    var traffic = GetEnableTrafficMacro();
+                    if (ImGui.Checkbox("堵车模式", ref traffic))
+                        SetEnableTrafficMacro?.Invoke(traffic);
+                    if (ImGui.IsItemHovered())
+                        TextTooltip("默认关闭。开启后在 A 车悬浮条显示「堵车」按钮，自动发下一只怪最近大水晶等待（有分线则直接发 A 怪点位）。模板可在「喊话模板 → 堵车宏」修改。");
+                }
+                if (GetQuickBarOpacity != null)
+                {
+                    var bgPct = Math.Clamp((int)MathF.Round(GetQuickBarOpacity(_openedFromRank) * 100f), 15, 100);
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextUnformatted("窗口底色透明度");
+                    ImGui.SameLine(0, 6f * scale);
+                    ImGui.SetNextItemWidth(Math.Max(90f * scale, ImGui.GetContentRegionAvail().X - 4f * scale));
+                    if (ImGui.SliderInt("##MacroWinBgOpacity", ref bgPct, 15, 100, "%d%%"))
+                        SetQuickBarOpacity?.Invoke(_openedFromRank, bgPct / 100f);
+                    if (ImGui.IsItemHovered())
+                        TextTooltip("仅调整窗口底色透明度，外框、文字与按钮保持清晰不透明（A车 / S车 / 悬浮条 / 功能窗 / 工具窗 / 点位中心统一共用）。");
+                }
+            }
             ImGui.Separator();
             ItemBounds.Clear();
             ItemBounds["et-button"] = etButtonBounds;
@@ -158,11 +210,32 @@ public sealed partial class HuntPointMacroUI
             if (_status.Length > 0) ImGui.TextWrapped(_status);
             var sendStatus = _sendStatus(); if (sendStatus.Length > 0) ImGui.TextWrapped(sendStatus);
             DrawDeleteModal();
+            if (_drag.ActiveSource is { } draggingId && _library.Find(draggingId) is { } draggingEntry)
+            {
+                var winMin = ImGui.GetWindowPos();
+                var winMax = winMin + ImGui.GetWindowSize();
+                if (!ImGui.IsMouseHoveringRect(winMin, winMax, false))
+                {
+                    HuntQuickBarDrag.Set(draggingId, draggingEntry.Name);
+                    var tip = $"拖动到悬浮条：{draggingEntry.Name}";
+                    var mp = ImGui.GetMousePos() + new Vector2(14f, 10f) * scale;
+                    var ts = ImGui.CalcTextSize(tip);
+                    var fg = ImGui.GetForegroundDrawList();
+                    fg.AddRectFilled(mp, mp + ts + new Vector2(14f, 8f) * scale, ImGui.GetColorU32(new Vector4(0.10f, 0.14f, 0.22f, 0.92f)), 5f * scale);
+                    fg.AddRect(mp, mp + ts + new Vector2(14f, 8f) * scale, ImGui.GetColorU32(new Vector4(0.32f, 0.62f, 0.98f, 0.90f)), 5f * scale);
+                    fg.AddText(mp + new Vector2(7f, 4f) * scale, ImGui.GetColorU32(Vector4.One), tip);
+                }
+                else HuntQuickBarDrag.Clear();
+            }
+            else if (!ImGui.IsMouseDown(ImGuiMouseButton.Left) && !ImGui.IsMouseReleased(ImGuiMouseButton.Left))
+            {
+                HuntQuickBarDrag.Clear();
+            }
             if (_drag.Finish(scale) is { } drop && _library.Pin(drop.Id, drop.Target, drop.After))
             { _save(); _status = "宏集合顺序已保存。"; }
             ImGui.PopStyleVar();
         }
-        else _drag.Cancel();
+        else { _drag.Cancel(); if (!ImGui.IsMouseDown(ImGuiMouseButton.Left) && !ImGui.IsMouseReleased(ImGuiMouseButton.Left)) HuntQuickBarDrag.Clear(); }
         ImGui.End();
         ImGui.PopStyleVar(3);
     }

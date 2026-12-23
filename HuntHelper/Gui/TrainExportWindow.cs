@@ -26,7 +26,7 @@ internal sealed class TrainExportWindow(string rank)
         Draw(version, (scope, _) => createCode(scope), copyCode, singleServerSelected, showAliveFilter: false);
 
     internal void Draw(string version, Func<TrainExportScope, bool, string?> createCode, Func<string, bool> copyCode,
-        bool singleServerSelected = true, bool showAliveFilter = true)
+        bool singleServerSelected = true, bool showAliveFilter = true, float bgOpacity = 1f)
     {
         _window.Draw(() =>
         {
@@ -70,7 +70,7 @@ internal sealed class TrainExportWindow(string rank)
             void Copy(string value) => _status = copyCode(value)
                 ? (_aliveOnly ? "导出代码（仅存活）已复制到剪贴板。" : "导出代码已复制到剪贴板。")
                 : "导出代码已生成。剪贴板写入未确认，可重新复制或选中下方代码手动复制。";
-        });
+        }, bgOpacity);
         if (!_window.IsOpen) _code = null;
     }
 }

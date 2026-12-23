@@ -1,5 +1,6 @@
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
+using HuntHelper.Gui.Native;
 using HuntHelper.Gui.Resource;
 using HuntHelper.Managers;
 using HuntHelper.Managers.Hunts;
@@ -37,7 +38,13 @@ public partial class HuntTrainUI : IDisposable
     private bool AllWorldsSelected { get; set; }
     private uint DisplayWorldId => AllWorldsSelected ? uint.MaxValue : _trainManager.SelectedWorldId;
     private STrainAllFilter _allSFilter = STrainAllFilter.All;
+    private ATrainAllFilter _allAFilter = ATrainAllFilter.All;
     private bool HasActiveAllSFilter => _isS && AllWorldsSelected && _allSFilter != STrainAllFilter.All;
+    private bool HasActiveAllAFilter => !_isS && AllWorldsSelected && _allAFilter != ATrainAllFilter.All;
+    private bool HasActiveAllFilter => HasActiveAllSFilter || HasActiveAllAFilter;
+    private bool MatchesActiveAllFilter(HuntTrainMob mob) =>
+        HasActiveAllSFilter ? STrainAllFilterHelper.Matches(mob, _versions.VersionOf(mob), _allSFilter)
+        : !HasActiveAllAFilter || ATrainAllFilterHelper.Matches(_versions.VersionOf(mob), _allAFilter);
     private int _allSelectedIndex;
     private List<HuntTrainMob> _allRecords = new();
     private long _allRecordsRevision = -1;
@@ -51,6 +58,9 @@ public partial class HuntTrainUI : IDisposable
 
     private readonly TrainExportWindow _exportWindow;
     private readonly TrainToolWindow _backupWindow;
+    private readonly TrainToolWindow _importWindow;
+    internal HuntMacroLibrary? MacroLibrary { private get; set; }
+    internal Action<HuntMacroEntry, HuntTrainMob?>? UseQuickBarMacro { private get; set; }
     internal NarrowRiftUI? RiftWindow { get; set; }
     internal Action? OpenARecording { private get; set; }
     internal Action? RequestLiveSync { private get; set; }
@@ -63,6 +73,7 @@ public partial class HuntTrainUI : IDisposable
     internal Func<IReadOnlyCollection<HuntTrainMob>, bool>? ConsumeVerifiedDeadOverlap { private get; set; }
     internal Func<int, string>? StartSKillVerify { private get; set; }
     internal Func<bool>? IsSKillVerifyBusy { private get; set; }
+    internal Func<uint, uint, double?>? ReadALiveHp { private get; set; }
 
     internal void SetActionMessage(string message) => _trainActionMessage = message;
 
@@ -86,8 +97,11 @@ public partial class HuntTrainUI : IDisposable
         _focusWindowRequested = true;
         if (!AllWorldsSelected || FindSelection(_mobList, target) < 0)
             SelectDisplayedWorld(worldId);
-        else if (HasActiveAllSFilter && !STrainAllFilterHelper.Matches(target, _versions.VersionOf(target), _allSFilter))
+        else if (HasActiveAllFilter && !MatchesActiveAllFilter(target))
+        {
             _allSFilter = STrainAllFilter.All;
+            _allAFilter = ATrainAllFilter.All;
+        }
 
         var idx = FindSelection(_mobList, target);
         if (!VisibleIndices.Contains(idx))
@@ -156,8 +170,7 @@ public partial class HuntTrainUI : IDisposable
     private Vector2 _savedWindowPos;
 
     private bool _openMap = false;
-    private bool _teleportMeOnCommand = false;
-    private bool _showInChat = true;
+    private bool _teleportMeOnCommand = true;
     private bool _showTrainUIDuringIPCImport = true;
     #endregion
 
@@ -213,6 +226,7 @@ public partial class HuntTrainUI : IDisposable
         _isS = rankLabel == "S"; _rankLabel = rankLabel;
         _exportWindow = new TrainExportWindow(rankLabel);
         _backupWindow = TrainToolWindow.Backups(rankLabel);
+        _importWindow = new TrainToolWindow(rankLabel, "导入", "HHTTrainImport", 34);
         _settings = _isS ? (config.SRankTrain ??= new()) : config;
         _relayStatus = relayStatus; _toggleOther = toggleOther; _macros = macros; _toggleMacros = toggleMacros;
         _trainManager = trainManager;
@@ -235,8 +249,14 @@ public partial class HuntTrainUI : IDisposable
         if (_showTrainUIDuringIPCImport && _trainManager.ImportFromIPC) { _huntTrainWindowVisible = true; }
         if (NativePresentation) DrawNativeDialogs();
         else DrawHuntTrainWindow();
-        if (_exportWindow.IsOpen) _exportWindow.Draw(VersionLabel, CreateExportCode, CopyExportCode, !AllWorldsSelected);
-        if (_backupWindow.IsOpen) _backupWindow.Draw(DrawBackups);
+        if (_exportWindow.IsOpen) _exportWindow.Draw(VersionLabel, CreateExportCode, CopyExportCode, !AllWorldsSelected, bgOpacity: _config.WindowBgOpacity);
+        if (_backupWindow.IsOpen) _backupWindow.Draw(DrawBackups, _config.WindowBgOpacity);
+        if (_trainManager.ImportFromIPC && _showTrainUIDuringIPCImport)
+        {
+            _trainManager.ImportFromIPC = false;
+            if (!_importWindow.IsOpen) _importWindow.Toggle();
+        }
+        if (_importWindow.IsOpen) _importWindow.Draw(DrawImportWindowContents, _config.WindowBgOpacity);
         RiftWindow?.Draw();
         DrawLeaderClock();
     }
@@ -264,7 +284,6 @@ public partial class HuntTrainUI : IDisposable
         _savedWindowPos = _huntTrainWindowPos;
         _openMap = _settings.HuntTrainNextOpensMap;
         _teleportMeOnCommand = _settings.HuntTrainNextTeleportMeOnCommand;
-        _showInChat = _settings.HuntTrainShowFlagInChat;
         _showTrainUIDuringIPCImport = _settings.HuntTrainShowUIDuringIPCImport;
     }
 
@@ -275,7 +294,6 @@ public partial class HuntTrainUI : IDisposable
         _settings.HuntTrainWindowPos = _huntTrainWindowPos;
         _settings.HuntTrainNextOpensMap = _openMap;
         _settings.HuntTrainNextTeleportMeOnCommand = _teleportMeOnCommand;
-        _settings.HuntTrainShowFlagInChat = _showInChat;
         _settings.HuntTrainShowUIDuringIPCImport = _showTrainUIDuringIPCImport;
     }
 
@@ -286,10 +304,10 @@ public partial class HuntTrainUI : IDisposable
     private List<TrainVersionGroup> CurrentGroups()
     {
         var records = _mobList;
-        if (!HasActiveAllSFilter) return _versions.Groups(records);
+        if (!HasActiveAllFilter) return _versions.Groups(records);
         var matching = new List<HuntTrainMob>();
         for (var i = 0; i < records.Count; i++)
-            if (STrainAllFilterHelper.Matches(records[i], _versions.VersionOf(records[i]), _allSFilter))
+            if (MatchesActiveAllFilter(records[i]))
                 matching.Add(records[i]);
         return _versions.Groups(matching);
     }
@@ -297,7 +315,7 @@ public partial class HuntTrainUI : IDisposable
     private TrainView ResolveTrainView(List<TrainVersionGroup>? groups = null)
     {
         var records = _mobList;
-        if (!HasActiveAllSFilter)
+        if (!HasActiveAllFilter)
         {
             groups ??= _versions.Groups(records);
             var selected = _versions.SelectedGroup(DisplayWorldId, groups);
@@ -307,7 +325,7 @@ public partial class HuntTrainUI : IDisposable
         var map = new List<int>();
         for (var i = 0; i < records.Count; i++)
         {
-            if (!STrainAllFilterHelper.Matches(records[i], _versions.VersionOf(records[i]), _allSFilter)) continue;
+            if (!MatchesActiveAllFilter(records[i])) continue;
             matching.Add(records[i]);
             map.Add(i);
         }
@@ -326,6 +344,13 @@ public partial class HuntTrainUI : IDisposable
         SelectAllWorlds();
     }
 
+    private void SelectAllAFilter(ATrainAllFilter filter)
+    {
+        if (_isS) return;
+        _allAFilter = filter;
+        SelectAllWorlds();
+    }
+
     private TrainView DrawWorldTabs(HuntTrainWorld current, IReadOnlyList<HuntTrainWorld> worlds, TrainView view)
     {
         var scale = ImGuiHelpers.GlobalScale;
@@ -334,7 +359,9 @@ public partial class HuntTrainUI : IDisposable
         DrawNearbyChip(scale, pillHeight, compact);
         ImGui.SameLine();
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 16 * scale);
-        var allLabel = _isS && _allSFilter != STrainAllFilter.All ? STrainAllFilterHelper.ChipLabel(_allSFilter) : "全部";
+        var allLabel = _isS
+            ? (_allSFilter != STrainAllFilter.All ? STrainAllFilterHelper.ChipLabel(_allSFilter) : "全部")
+            : (_allAFilter != ATrainAllFilter.All ? ATrainAllFilterHelper.ChipLabel(_allAFilter) : "全部");
         var allWidth = MathF.Ceiling(ImGui.CalcTextSize(allLabel).X + (compact ? 20 : 24) * scale);
         var showAll = new TrainTheme(AllWorldsSelected ? TrainButtonTone.Accent : TrainButtonTone.Ghost)
             .Button($"{allLabel}###AllTrainWorlds", new Vector2(allWidth, pillHeight));
@@ -343,18 +370,33 @@ public partial class HuntTrainUI : IDisposable
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(_isS
                 ? $"当前筛选：{STrainAllFilterHelper.Label(_allSFilter)}\n左键查看全部服务器；右键筛选 7S / 6S / 5S / 65S / 432S / 狭缝 / 奥山 / 预录点位S"
-                : "按服务器标签顺序查看全部已录入记录");
+                : $"当前筛选：{ATrainAllFilterHelper.Label(_allAFilter)}\n左键查看全部服务器；右键筛选 7A / 6A / 5A / 4A / 65A / 其他");
         var filterChanged = false;
-        if (_isS && ImGui.BeginPopupContextItem("###AllTrainWorldsFilterMenu"))
+        if (ImGui.BeginPopupContextItem("###AllTrainWorldsFilterMenu"))
         {
             var allMobs = _trainManager.GetAllTrainRecords(_settings.HuntTrainWorldTabOrder);
-            foreach (var f in STrainAllFilterHelper.AllValues)
+            if (_isS)
             {
-                var count = STrainAllFilterHelper.CountMatches(allMobs, _versions.VersionOf, f);
-                if (ImGui.MenuItem($"{STrainAllFilterHelper.Label(f)} ({count})", string.Empty, _allSFilter == f))
+                foreach (var f in STrainAllFilterHelper.AllValues)
                 {
-                    SelectAllSFilter(f);
-                    filterChanged = true;
+                    var count = STrainAllFilterHelper.CountMatches(allMobs, _versions.VersionOf, f);
+                    if (ImGui.MenuItem($"{STrainAllFilterHelper.Label(f)} ({count})", string.Empty, _allSFilter == f))
+                    {
+                        SelectAllSFilter(f);
+                        filterChanged = true;
+                    }
+                }
+            }
+            else
+            {
+                foreach (var f in ATrainAllFilterHelper.AllValues)
+                {
+                    var count = ATrainAllFilterHelper.CountMatches(allMobs, _versions.VersionOf, f);
+                    if (ImGui.MenuItem($"{ATrainAllFilterHelper.Label(f)} ({count})", string.Empty, _allAFilter == f))
+                    {
+                        SelectAllAFilter(f);
+                        filterChanged = true;
+                    }
                 }
             }
             ImGui.EndPopup();
@@ -486,8 +528,8 @@ public partial class HuntTrainUI : IDisposable
     {
         var records = _mobList;
         var indices = _versions.IndicesForVersion(version, records);
-        if (HasActiveAllSFilter)
-            indices = indices.Where(i => STrainAllFilterHelper.Matches(records[i], _versions.VersionOf(records[i]), _allSFilter)).ToList();
+        if (HasActiveAllFilter)
+            indices = indices.Where(i => MatchesActiveAllFilter(records[i])).ToList();
         ClearDisplayedRecords(indices.Select(i => records[i]).ToList());
     }
 
@@ -507,89 +549,198 @@ public partial class HuntTrainUI : IDisposable
     private void DrawTrainSettings()
     {
         var scale = ImGuiHelpers.GlobalScale;
-        var compact = _settings.CompactLayoutMode;
         var changed = false;
+        var cardWidth = MathF.Max(220f * scale, ImGui.GetContentRegionAvail().X);
+        var cardPad = new Vector2(12f, 9f) * scale;
+        var cardBg = TrainTheme.NativeSurfaceActive && TrainTheme.NativeLightSurface
+            ? ImGui.GetColorU32(new Vector4(0.90f, 0.92f, 0.96f, 0.42f))
+            : ImGui.GetColorU32(new Vector4(0.106f, 0.129f, 0.180f, 0.56f));
+        var cardBorder = TrainTheme.NativeSurfaceActive && TrainTheme.NativeLightSurface
+            ? ImGui.GetColorU32(new Vector4(0.55f, 0.60f, 0.72f, 0.55f))
+            : ImGui.GetColorU32(new Vector4(0.282f, 0.349f, 0.459f, 0.52f));
+        var headAccent = TrainTheme.NativeSurfaceActive && TrainTheme.NativeLightSurface
+            ? new Vector4(0.16f, 0.36f, 0.68f, 1f)
+            : new Vector4(0.576f, 0.773f, 0.992f, 1f);
+        var pctAccent = TrainTheme.NativeSurfaceActive && TrainTheme.NativeLightSurface
+            ? new Vector4(0.12f, 0.36f, 0.74f, 1f)
+            : new Vector4(0.576f, 0.773f, 0.992f, 1f);
 
-        TrainTheme.DrawSectionHeader("显示与窗口", scale, compact ? "紧凑间距" : "宽松间距");
-        var useNative = _config.UseNativeHuntWindows;
-        if (ImGui.Checkbox("使用游戏原生风格界面（/hht native）", ref useNative))
+        bool DrawCard(string id, string title, string rightHint, Action<float> drawBody, bool showNativeSwitch = false)
         {
-            if (useNative) _nativePanel = null;
-            _config.SetNativeHuntWindows(useNative);
+            var switched = false;
+            var draw = ImGui.GetWindowDrawList();
+            draw.ChannelsSplit(2);
+            draw.ChannelsSetCurrent(1);
+            var outerPos = ImGui.GetCursorScreenPos();
+            var innerWidth = MathF.Max(180f * scale, cardWidth - cardPad.X * 2f);
+            ImGui.PushID(id);
+            ImGui.SetCursorScreenPos(outerPos + cardPad);
+            ImGui.BeginGroup();
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8f, 7f) * scale);
+            ImGui.PushItemWidth(innerWidth);
+
+            var headPos = ImGui.GetCursorScreenPos();
+            var headerH = MathF.Ceiling(ImGui.GetTextLineHeight() + 6f * scale);
+            ImGui.SetCursorScreenPos(new Vector2(headPos.X, headPos.Y + (headerH - ImGui.GetTextLineHeight()) * 0.5f));
+            ImGui.TextColored(headAccent, title);
+            var afterTitleX = headPos.X + ImGui.CalcTextSize(title).X + 8f * scale;
+            var rightEdge = headPos.X + innerWidth;
+            if (showNativeSwitch)
+            {
+                var btnW = MathF.Ceiling(ImGui.CalcTextSize("原生").X + 18f * scale);
+                var btnX = rightEdge - btnW;
+                if (btnX > afterTitleX + 8f * scale)
+                {
+                    ImGui.SetCursorScreenPos(new Vector2(btnX, headPos.Y));
+                    if (new TrainTheme(TrainButtonTone.Neutral).Button("原生###SwitchToNativeBtn", new Vector2(btnW, headerH)))
+                    {
+                        _nativePanel = null;
+                        _config.SetNativeHuntWindows(true);
+                        switched = true;
+                    }
+                    ImGuiUtil.ImGui_HoveredToolTip("切换到 FFXIV 游戏原生风格界面（/hht native），数据与设置完全保留。");
+                    rightEdge = btnX - 10f * scale;
+                }
+            }
+            if (rightHint.Length > 0)
+            {
+                var hw = ImGui.CalcTextSize(rightHint).X;
+                if (rightEdge - hw > afterTitleX)
+                {
+                    ImGui.SetCursorScreenPos(new Vector2(rightEdge - hw, headPos.Y + (headerH - ImGui.GetTextLineHeight()) * 0.5f));
+                    ImGui.TextDisabled(rightHint);
+                }
+            }
+            var sepY = headPos.Y + headerH + 4f * scale;
+            draw.AddLine(new(headPos.X, sepY), new(headPos.X + innerWidth, sepY), cardBorder, 1f);
+            ImGui.SetCursorScreenPos(new Vector2(headPos.X, sepY + 7f * scale));
+            ImGui.Dummy(new Vector2(innerWidth, 0f));
+
+            if (!switched) drawBody(innerWidth);
+
+            ImGui.PopItemWidth();
+            ImGui.PopStyleVar();
+            ImGui.EndGroup();
+            var contentMaxY = ImGui.GetItemRectMax().Y;
+            ImGui.PopID();
+
+            var cardMax = new Vector2(outerPos.X + cardWidth, contentMaxY + cardPad.Y);
+            draw.ChannelsSetCurrent(0);
+            draw.AddRectFilled(outerPos, cardMax, cardBg, 8f * scale);
+            draw.AddRect(outerPos, cardMax, cardBorder, 8f * scale, ImDrawFlags.None, 1f * scale);
+            draw.ChannelsMerge();
+
+            ImGui.SetCursorScreenPos(new Vector2(outerPos.X, cardMax.Y + 6f * scale));
+            ImGui.Dummy(Vector2.Zero);
+            return switched;
         }
-        ImGuiUtil.ImGui_HoveredToolTip("勾选后使用 FFXIV 游戏原装 UI 风格窗口并自动跟随游戏界面主题；随时可取消切回原版。");
-        if (!NativePresentation)
+
+        if (DrawCard("##SetCardDisplay", "显示与窗口", "底色透明度全窗口统一", innerWidth =>
         {
-            var location = _settings.CompactShowLocationColumn;
-            if (ImGui.Checkbox("显示地点列", ref location))
+            if (!NativePresentation)
             {
-                _settings.CompactShowLocationColumn = location;
-                _compactLocationColumn.Cancel();
+                if (ImGui.BeginTable("##DisplayCols", 2, ImGuiTableFlags.SizingStretchSame, new Vector2(innerWidth, 0)))
+                {
+                    ImGui.TableNextRow();
+                    ImGui.TableSetColumnIndex(0);
+                    var location = _settings.CompactShowLocationColumn;
+                    if (ImGui.Checkbox("显示地点列", ref location))
+                    {
+                        _settings.CompactShowLocationColumn = location;
+                        _compactLocationColumn.Cancel();
+                        changed = true;
+                    }
+                    ImGui.TableSetColumnIndex(1);
+                    var compactMode = _settings.CompactLayoutMode;
+                    if (ImGui.Checkbox("紧凑模式", ref compactMode))
+                    {
+                        _settings.CompactLayoutMode = compactMode;
+                        changed = true;
+                    }
+                    ImGuiUtil.ImGui_HoveredToolTip("勾选后使用更紧凑的间距与行高；取消勾选切换为宽松舒适间距（A 车与 S 车各自独立记忆）。");
+                    ImGui.EndTable();
+                }
+            }
+            var bgPct = Math.Clamp((int)MathF.Round(_config.WindowBgOpacity * 100f), 15, 100);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("窗口底色透明度");
+            ImGui.SameLine(0, 10f * scale);
+            var pctLabel = $"{bgPct}%";
+            var pctW = ImGui.CalcTextSize("100%").X + 4f * scale;
+            var labelW = ImGui.CalcTextSize("窗口底色透明度").X;
+            ImGui.SetNextItemWidth(MathF.Max(100f * scale, innerWidth - labelW - pctW - 20f * scale));
+            if (ImGui.SliderInt("##TrainWinOpacity", ref bgPct, 15, 100, ""))
+            {
+                _config.WindowBgOpacity = bgPct / 100f;
                 changed = true;
             }
-            ImGui.SameLine(0, 14 * scale);
-            var compactMode = _settings.CompactLayoutMode;
-            if (ImGui.Checkbox("紧凑模式", ref compactMode))
-            {
-                _settings.CompactLayoutMode = compactMode;
-                changed = true;
-            }
-            ImGuiUtil.ImGui_HoveredToolTip("勾选后使用更紧凑的间距与行高；取消勾选切换为宽松舒适间距（A 车与 S 车各自独立记忆）。");
-            if (HuntTrainWindowLayout.DrawSizeControls(scale, ref _huntTrainWindowSize, ref _huntTrainWindowPos))
+            ImGuiUtil.ImGui_HoveredToolTip("仅调整窗口底色透明度，外框、文字与按钮保持清晰不透明（A车 / S车 / 悬浮条 / 功能窗 / 工具窗 / 点位中心统一共用）。");
+            ImGui.SameLine(0, 8f * scale);
+            ImGui.TextColored(pctAccent, pctLabel);
+            var missing = _settings.HuntTrainShowMissingRoster;
+            if (ImGui.Checkbox("显示未发现占位（已有记录的版本）", ref missing))
+            { _settings.HuntTrainShowMissingRoster = missing; changed = true; }
+            if (!NativePresentation && HuntTrainWindowLayout.DrawSizeControls(scale, ref _huntTrainWindowSize, ref _huntTrainWindowPos))
                 _applyCompactWindowBounds = true;
-        }
-        var missing = _settings.HuntTrainShowMissingRoster;
-        if (ImGui.Checkbox("显示未发现占位（已有记录的版本）", ref missing))
-        { _settings.HuntTrainShowMissingRoster = missing; changed = true; }
-        changed |= ImGui.Checkbox("在本地聊天栏显示下一站坐标", ref _showInChat);
-        var convertCoordinates = _config.ConvertTextMapCoordinates;
-        if (ImGui.Checkbox("发送时将文字坐标转为地图链接", ref convertCoordinates))
-        {
-            _config.ConvertTextMapCoordinates = convertCoordinates;
-            changed = true;
-        }
-        ImGuiUtil.ImGui_HoveredToolTip("例如：红玉海 (14.4, 13.9)。此设置对 A 车和 S 车共用。");
-        var separateNames = _config.PointMacros.SeparateFilteredHuntNames;
-        if (ImGui.Checkbox("地图和 S 怪名称遇屏蔽词自动加点", ref separateNames))
-        {
-            _config.PointMacros.SeparateFilteredHuntNames = separateNames;
-            changed = true;
-        }
-        ImGuiUtil.ImGui_HoveredToolTip("仅处理车序和宏里的名称，原始记录与地图链接保持不变。");
+        }, showNativeSwitch: true)) return;
 
         ImGui.Spacing();
-        TrainTheme.DrawSectionHeader("录制与情报", scale);
-        var twoCols = ImGui.GetContentRegionAvail().X >= 320 * scale;
-        if (twoCols && ImGui.BeginTable("##TrainRecordSettingsGrid", 2, ImGuiTableFlags.SizingStretchSame))
+        DrawCard("##SetCardRecord", "录制与情报", "", innerWidth =>
         {
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(0);
-            DrawSonarCaptureCheck();
-            ImGui.TableSetColumnIndex(1);
-            DrawNestCaptureCheck();
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(0);
-            DrawSyncKillsCheck();
-            ImGui.TableSetColumnIndex(1);
-            DrawDeathMonitorCheck();
-            ImGui.EndTable();
-        }
-        else
+            var twoCols = ImGui.GetContentRegionAvail().X >= 280 * scale;
+            if (twoCols && ImGui.BeginTable("##TrainRecordSettingsGrid", 2, ImGuiTableFlags.SizingStretchSame, new Vector2(innerWidth, 0)))
+            {
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0); DrawSonarCaptureCheck();
+                ImGui.TableSetColumnIndex(1); DrawNestCaptureCheck();
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0); DrawSyncKillsCheck();
+                ImGui.TableSetColumnIndex(1); DrawDeathMonitorCheck();
+                ImGui.EndTable();
+            }
+            else
+            {
+                DrawSonarCaptureCheck();
+                DrawNestCaptureCheck();
+                DrawSyncKillsCheck();
+                DrawDeathMonitorCheck();
+            }
+        });
+
+        if (!_isS || (!_patrolActive() && _navigation.OwnsMovement))
         {
-            DrawSonarCaptureCheck();
-            DrawNestCaptureCheck();
-            DrawSyncKillsCheck();
-            DrawDeathMonitorCheck();
+            ImGui.Spacing();
+            DrawCard("##SetCardQuick", "快捷与联动", "", innerWidth =>
+            {
+                if (!_isS)
+                {
+                    if (ImGui.BeginTable("##TrainQuickGrid", 2, ImGuiTableFlags.SizingStretchSame, new Vector2(innerWidth, 0)))
+                    {
+                        ImGui.TableNextRow();
+                        ImGui.TableSetColumnIndex(0);
+                        var enableTraffic = _settings.EnableTrafficMacro;
+                        if (ImGui.Checkbox("堵车模式", ref enableTraffic))
+                        { _settings.EnableTrafficMacro = enableTraffic; changed = true; }
+                        ImGuiUtil.ImGui_HoveredToolTip("默认关闭。开启后在 A 车悬浮条显示「堵车」按钮，自动发下一只怪最近大水晶等待（有分线则直接发 A 怪点位）。");
+                        ImGui.TableSetColumnIndex(1);
+                        var autoBroadcast = _settings.ATrainAutoBroadcast;
+                        if (ImGui.Checkbox("自动播报", ref autoBroadcast))
+                        { _settings.ATrainAutoBroadcast = autoBroadcast; changed = true; }
+                        ImGuiUtil.ImGui_HoveredToolTip("默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在「功能 → 喊话模板 → A 80%播报」修改）；降至 30% 血自动播报下一站。");
+                        ImGui.TableNextRow();
+                        ImGui.TableSetColumnIndex(0);
+                        var clickCoordOpensMap = _settings.ClickCoordOpensMap;
+                        if (ImGui.Checkbox("点击坐标同时打开地图", ref clickCoordOpensMap))
+                        { _settings.ClickCoordOpensMap = clickCoordOpensMap; changed = true; }
+                        ImGuiUtil.ImGui_HoveredToolTip("默认开启。点击 A 怪行的「坐标」按钮（或悬浮条「A车」徽章）时，与点击怪名一样弹出地图定位。");
+                        ImGui.EndTable();
+                    }
+                }
+                if (!_patrolActive() && _navigation.OwnsMovement && new TrainTheme(TrainButtonTone.Neutral).Button("停止移动"))
+                    _navigation.Stop();
+            });
         }
 
-        ImGui.Spacing();
-        TrainTheme.DrawSectionHeader("传送与插件联动", scale);
-        changed |= ImGui.Checkbox("在下一站命令中打开地图", ref _openMap);
-        var next = _isS ? "/hhsn" : "/hhn";
-        changed |= ImGui.Checkbox($"使用 {next} 时传送到最近的水晶", ref _teleportMeOnCommand);
-        if (!_isS) changed |= ImGui.Checkbox("外部导入时打开狩猎车", ref _showTrainUIDuringIPCImport);
-        if (!_patrolActive() && _navigation.OwnsMovement && new TrainTheme(TrainButtonTone.Neutral).Button("停止移动"))
-            _navigation.Stop();
         if (!changed) return;
         SaveSettings();
         _config.Save();
@@ -754,24 +905,40 @@ public partial class HuntTrainUI : IDisposable
 
     private void DrawImportWindowModal()
     {
+        if (ImGui.BeginPopupModal($"{GuiResources.HuntTrainGuiText["ImportWindowTitle"]}##popup"))
+        {
+            DrawImportWindowContents(closePopup: true);
+            ImGui.EndPopup();
+        }
+    }
+
+    private void DrawImportWindowContents() => DrawImportWindowContents(closePopup: false);
+
+    private void DrawImportWindowContents(bool closePopup)
+    {
+        void CloseImport()
+        {
+            if (closePopup) ImGui.CloseCurrentPopup();
+            else if (_importWindow.IsOpen) _importWindow.Toggle();
+        }
+
         var scale = ImGuiHelpers.GlobalScale;
-        using var surface = TrainTheme.NativeSurface(scale);
-        using var polish = TrainTheme.Polish(scale);
         var accent = new TrainTheme(TrainButtonTone.Accent);
         var neutral = new TrainTheme(TrainButtonTone.Neutral);
-        var center = ImGui.GetWindowPos() + ImGui.GetWindowSize() / 2;
-        ImGui.SetNextWindowPos(center, ImGuiCond.Appearing, new Vector2(0.5f, 0.5f));
-        ImGui.SetNextWindowSize(new Vector2(430, 560) * scale, ImGuiCond.FirstUseEver);
-
-        if (ImGui.BeginPopupModal($"{GuiResources.HuntTrainGuiText["ImportWindowTitle"]}##popup"))
+        if (neutral.Button("重新读取剪贴板", new Vector2(-1, 0)))
+        {
+            var code = ""; try { code = ImGui.GetClipboardText(); } catch { }
+            _trainManager.Import(code);
+        }
+        ImGui.Spacing();
         {
             //if count is zero -> show message
             if (_importedTrain.Count == 0)
             {
                 ImGui.TextWrapped(GuiResources.HuntTrainGuiText["ImportWindowErrorMessage"]);
                 ImGui.Dummy(new Vector2(0, 14 * scale));
-                if (neutral.Button(GuiResources.HuntTrainGuiText["ImportWindowCloseButton"], new Vector2(84 * scale, 26 * scale))) ImGui.CloseCurrentPopup();
-                ImGui.EndPopup();
+                if (neutral.Button(GuiResources.HuntTrainGuiText["ImportWindowCloseButton"], new Vector2(84 * scale, 26 * scale)))
+                    CloseImport();
                 return;
             }
 
@@ -804,8 +971,8 @@ public partial class HuntTrainUI : IDisposable
             }
             else ImGui.TextDisabled("分享码包含多个服务器，将按各自区服导入。");
 
-            var previewHeight = Math.Min((ImGui.GetTextLineHeightWithSpacing() + 5 * scale) * (_importedTrain.Count + 1) + 12 * scale,
-                Math.Max(90 * scale, ImGui.GetContentRegionAvail().Y - 190 * scale));
+            var previewHeight = Math.Clamp((ImGui.GetTextLineHeightWithSpacing() + 5 * scale) * (_importedTrain.Count + 1) + 12 * scale,
+                110 * scale, 280 * scale);
             if (ImGui.BeginChild("tablechild", new Vector2(0, previewHeight), true))
             {
                 if (ImGui.BeginTable("ImportTable", 2, ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
@@ -865,7 +1032,7 @@ public partial class HuntTrainUI : IDisposable
                     if (ImportTrainData())
                     {
                         _trainManager.ClearImportPreview();
-                        ImGui.CloseCurrentPopup();
+                        CloseImport();
                     }
                 }
             }
@@ -874,10 +1041,8 @@ public partial class HuntTrainUI : IDisposable
             if (neutral.Button(GuiResources.HuntTrainGuiText["CancelButton"], new Vector2(80 * scale, 26 * scale)))
             {
                 _trainManager.ClearImportPreview();
-                ImGui.CloseCurrentPopup();
+                CloseImport();
             }
-
-            ImGui.EndPopup();
         }
     }
 
@@ -966,16 +1131,16 @@ public partial class HuntTrainUI : IDisposable
     public void GetNextMobCommand()
     {
         ClampSelection();
-        if (VisibleIndices.Count == 0) { _trainManager.SendTrainFlag(-1, false, true); return; }
+        if (VisibleIndices.Count == 0) return;
         if (_selectedIndex < _mobList.Count) _trainManager.SetDead(_mobList[_selectedIndex], true);
         if (_trainManager.ActionError != null) return;
         SelectNext();
         if (!_mobList[_selectedIndex].Dead)
         {
-            _trainManager.SendTrainFlag(_mobList, _selectedIndex, _openMap, _showInChat);
-            if (_teleportMeOnCommand && CanTeleport(_mobList[_selectedIndex])) _teleportManager.TeleportToHunt(_mobList[_selectedIndex]);
+            var mob = _mobList[_selectedIndex];
+            if (_settings.ClickCoordOpensMap) _trainManager.OpenMap(mob, true);
+            if (_teleportMeOnCommand && CanTeleport(mob)) _teleportManager.TeleportToHunt(mob);
         }
-        else _trainManager.SendTrainFlag(-1, false, true);
     }
 
     /// <summary>
@@ -985,11 +1150,7 @@ public partial class HuntTrainUI : IDisposable
     {
         ClampSelection();
         var nextIndex = GetNextIndex();
-        if (nextIndex == -1)
-        {
-            _trainManager.SendTrainFlag(-1, false, true);
-            return;
-        }
+        if (nextIndex == -1) return;
 
         if (!_mobList[nextIndex].Dead)
         {
@@ -1014,6 +1175,194 @@ public partial class HuntTrainUI : IDisposable
     {
         var nextIndex = GetNextIndex();
         _selectedIndex = nextIndex == -1 ? VisibleIndices.FirstOrDefault(0) : nextIndex;
+    }
+
+    internal void DrawQuickBar()
+    {
+        if (!_settings.ShowQuickBar) return;
+        var records = _mobList;
+        var visible = ResolveTrainView().Visible;
+        if (!_isS)
+        {
+            if (_selectedIndex >= 0 && _selectedIndex < records.Count && records[_selectedIndex].Dead)
+                SelectNext();
+            var living = new List<int>();
+            for (var i = 0; i < visible.Count; i++)
+                if (!records[visible[i]].Dead) living.Add(visible[i]);
+            var curIdx = _selectedIndex >= 0 && _selectedIndex < records.Count && !records[_selectedIndex].Dead && visible.Contains(_selectedIndex)
+                ? _selectedIndex
+                : (living.Count > 0 ? living[0] : -1);
+            if (curIdx >= 0) _selectedIndex = curIdx;
+            var current = curIdx >= 0 ? records[curIdx] : null;
+            var nextIdx = curIdx >= 0 ? TrainVersionFilter.NextLiving(curIdx, visible, records) : -1;
+            var next = nextIdx >= 0 ? records[nextIdx] : null;
+            var livingPos = curIdx >= 0 ? living.IndexOf(curIdx) + 1 : 0;
+            var hp = current != null ? ReadALiveHp?.Invoke(current.TerritoryID, current.MobID) : null;
+            var tpHint = current != null ? _automation.GetHuntTeleportProblem(current, true) : "";
+
+            HuntQuickBarUI.DrawA(
+                _settings, _config.WindowBgOpacity, v => { _config.WindowBgOpacity = v; _config.Save(); }, _config.Save,
+                current, next, livingPos, living.Count, hp,
+                current != null && tpHint.Length == 0,
+                current != null ? TeleportTooltip(current, tpHint) : "",
+                living.Count > 0,
+                _macros is { Busy: true },
+                MacroLibrary,
+                entry => UseQuickBarMacro?.Invoke(entry, current),
+                onResendCoord: () =>
+                {
+                    if (current == null) return;
+                    if (_settings.ClickCoordOpensMap) _trainManager.OpenMap(current, true);
+                    _macros?.Send(current, "A");
+                },
+                onTeleport: () => { if (current != null) TeleportRecord(current, _openMap); },
+                onNext: () => { if (next != null) _macros?.Send(next, "A"); },
+                onTraffic: () =>
+                {
+                    var target = next ?? current;
+                    if (target != null) _macros?.SendTrafficMacro(target);
+                },
+                onTransfer: () => { if (current != null) _macros?.SendTransferMacro(current); },
+                onCopyRoute: () =>
+                {
+                    var code = CreateExportCode(AllWorldsSelected ? TrainExportScope.AllServers : TrainExportScope.Server, aliveOnly: true)
+                        ?? CreateExportCode(TrainExportScope.Version, aliveOnly: true);
+                    if (code != null && CopyExportCode(code)) _trainActionMessage = "已复制 A 车存活车序";
+                },
+                onOpenMain: () => { _huntTrainWindowVisible = true; _focusWindowRequested = true; },
+                onCancelMacro: () => _macros?.Cancel());
+            return;
+        }
+
+        var leaderView = GetLeaderView();
+        var useLeader = leaderView is { Enabled: true };
+        HuntTrainMob? sCur, sNext;
+        int sStation, sTotal;
+        string countdown, triggerText;
+        bool canReport, canEditTime, canNext, canThank, canUndo, canCopyRoute;
+        int sCurIdx = -1;
+        if (useLeader && _leader != null)
+        {
+            sCur = _leader.Current;
+            sNext = _leader.Next;
+            sStation = leaderView!.CurrentStation;
+            sTotal = leaderView.TotalStations;
+            countdown = string.IsNullOrWhiteSpace(leaderView.Countdown) ? leaderView.Clock : leaderView.Countdown;
+            triggerText = leaderView.CurrentTrigger;
+            canReport = leaderView.CanReport;
+            canEditTime = sCur != null;
+            canNext = leaderView.CanNext;
+            canThank = leaderView.CanThank;
+            canUndo = leaderView.CanUndo;
+            canCopyRoute = sTotal > 0;
+        }
+        else
+        {
+            var living = new List<int>();
+            for (var i = 0; i < visible.Count; i++)
+                if (!records[visible[i]].Dead) living.Add(visible[i]);
+            sCurIdx = _selectedIndex >= 0 && _selectedIndex < records.Count && !records[_selectedIndex].Dead && visible.Contains(_selectedIndex)
+                ? _selectedIndex
+                : (living.Count > 0 ? living[0] : -1);
+            sCur = sCurIdx >= 0 ? records[sCurIdx] : null;
+            var sNextIdx = sCurIdx >= 0 ? TrainVersionFilter.NextLiving(sCurIdx, visible, records) : -1;
+            sNext = sNextIdx >= 0 ? records[sNextIdx] : null;
+            sStation = sCurIdx >= 0 ? living.IndexOf(sCurIdx) + 1 : 0;
+            sTotal = living.Count;
+            countdown = "未定";
+            triggerText = sCur != null ? TriggerLabel(sCur) : "";
+            canReport = false;
+            canEditTime = false;
+            canNext = sNext != null;
+            canThank = sCur != null && triggerText.Length > 0 && ThankLeader != null;
+            canUndo = false;
+            canCopyRoute = living.Count > 0;
+        }
+        var queueEst = ReadCurrentQueueEstimate();
+        HuntQuickBarUI.DrawS(
+            _settings, _config.WindowBgOpacity, v => { _config.WindowBgOpacity = v; _config.Save(); }, _config.Save,
+            sCur, sNext, sStation, sTotal, countdown, triggerText,
+            canReport, canEditTime, canNext, canThank, canUndo, canCopyRoute, queueEst,
+            _macros is { Busy: true },
+            MacroLibrary,
+            entry => UseQuickBarMacro?.Invoke(entry, sCur),
+            onCurrentCoords: () =>
+            {
+                if (useLeader && leaderView != null)
+                    DispatchLeader(new(NativeTrainAction.LeaderCoords, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
+                else if (sCur != null)
+                    _macros?.Send(sCur, "S");
+            },
+            onReport: () =>
+            {
+                if (useLeader && leaderView != null)
+                    DispatchLeader(new(NativeTrainAction.LeaderReport, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
+            },
+            onEditTime: () =>
+            {
+                if (useLeader && leaderView != null)
+                    DispatchLeader(new(NativeTrainAction.LeaderTime, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
+            },
+            onNext: () =>
+            {
+                if (useLeader && leaderView != null)
+                    DispatchLeader(new(NativeTrainAction.LeaderNext, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
+                else if (sNext != null)
+                    _macros?.Send(sNext, "S");
+            },
+            onThank: () =>
+            {
+                if (useLeader && leaderView != null)
+                    DispatchLeader(new(NativeTrainAction.LeaderThank, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
+                else if (sCur != null && ThankLeader != null && _macros is { Busy: false })
+                    _trainActionMessage = ThankLeader(sCur, () => !sCur.Dead);
+            },
+            onAdvance: () =>
+            {
+                if (useLeader && leaderView != null)
+                    DispatchLeader(new(NativeTrainAction.LeaderAdvance, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
+                else if (sCur != null)
+                {
+                    _trainManager.SetDead(sCur, true);
+                    _selectedIndex = sCurIdx;
+                    SelectNext();
+                }
+            },
+            onUndo: () =>
+            {
+                if (useLeader && leaderView != null)
+                    DispatchLeader(new(NativeTrainAction.LeaderUndo, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
+            },
+            onCopyRoute: () =>
+            {
+                if (useLeader && leaderView != null)
+                    DispatchLeader(new(NativeTrainAction.LeaderCopy, Key: leaderView.CurrentKey), bypassVisibilityCheck: true);
+                else
+                {
+                    var code = CreateExportCode(AllWorldsSelected ? TrainExportScope.AllServers : TrainExportScope.Server, aliveOnly: true);
+                    if (code != null && CopyExportCode(code)) _trainActionMessage = "已复制 S 车存活车序";
+                }
+            },
+            onSplit: () =>
+            {
+                if (_macros is not { Busy: false }) return;
+                var tpl = string.IsNullOrWhiteSpace(_config.PointMacros.SplitShoutTemplate)
+                    ? HuntPointMacroSettings.DefaultSplitMacro
+                    : _config.PointMacros.SplitShoutTemplate;
+                _macros.SendTemplate(tpl, sCur ?? SelectedMacroMob, "S");
+                _trainActionMessage = _macros.Busy ? "" : _macros.Status;
+            },
+            onQueueShout: () =>
+            {
+                if (_macros is not { Busy: false }) return;
+                if (queueEst.QueuePosition <= 0 && queueEst.EstimatedSeconds <= 0) return;
+                var text = WorldTravelQueueModel.RenderQueueShout(_config.PointMacros.QueueShoutTemplate, queueEst);
+                _macros.SendTemplate(text, null, "S");
+                _trainActionMessage = _macros.Busy ? "" : _macros.Status;
+            },
+            onOpenPoints: ToggleRiftWindow,
+            onOpenMain: () => { _huntTrainWindowVisible = true; _focusWindowRequested = true; },
+            onCancelMacro: () => _macros?.Cancel());
     }
 
 }
