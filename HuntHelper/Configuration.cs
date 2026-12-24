@@ -48,6 +48,11 @@ namespace HuntHelper
         public bool AfkSpotIncludeSoon { get; set; } = true;
         public string KirlirgerDcFilter { get; set; } = string.Empty;
         public bool PointCenterDcInitialized { get; set; }
+        public bool ShowSTriggerOverlay { get; set; } = false;
+        public bool STriggerOverlayAutoCount { get; set; } = true;
+        public bool STriggerOverlayActionMapsOnly { get; set; } = false;
+        public Vector2 STriggerOverlayPos { get; set; } = new(240, 180);
+        public Vector2 STriggerOverlaySize { get; set; } = Vector2.Zero;
         [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<uint> PointCenterTabOrder { get; set; } = new();
         [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]

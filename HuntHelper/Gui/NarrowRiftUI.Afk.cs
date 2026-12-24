@@ -37,7 +37,8 @@ internal sealed partial class NarrowRiftUI
         bool IsCooling,
         int GreenCount,
         int[] GreenPointIds,
-        KirlirgerWorldStatus? KirlSource = null);
+        KirlirgerWorldStatus? KirlSource = null,
+        bool IsPointPending = false);
 
     private sealed record AfkCardSpec(
         string HuntKey,
@@ -61,6 +62,10 @@ internal sealed partial class NarrowRiftUI
     private AfkSortMode _afkSortMode = AfkSortMode.ProgressDesc;
 
     private AfkSpotSnapshot? _afkSnapshot;
+    private AfkSpotSnapshot? _afkPendingSnapshot;
+    private long _afkReqGen;
+    private string _afkReqHuntKey = "";
+    private readonly HashSet<string> _afkPointsFetchedKeys = new(StringComparer.Ordinal);
     private Task<AfkSpotSnapshot>? _afkTask;
     private CancellationTokenSource? _afkCts;
     private string _afkError = "";
@@ -77,11 +82,18 @@ internal sealed partial class NarrowRiftUI
     private void EnsureAfkFresh()
     {
         if (_afkTask != null) return;
+        var activeHunt = _afkSelectedHuntKey == KirlirgerHuntKey ? "Ihnuxokiy" : _afkSelectedHuntKey;
         if (_afkSnapshot == null || DateTimeOffset.UtcNow - _afkSnapshot.FetchedAt >= AfkAutoRefreshInterval)
-            RequestAfkFetch(forceRefresh: false);
+        {
+            RequestAfkFetch(forceRefresh: false, activeHuntKey: activeHunt);
+        }
+        else if (!_afkPointsFetchedKeys.Contains(activeHunt))
+        {
+            RequestAfkFetch(forceRefresh: false, activeHuntKey: activeHunt);
+        }
     }
 
-    private void RequestAfkFetch(bool forceRefresh = false)
+    private void RequestAfkFetch(bool forceRefresh = false, string? activeHuntKey = null)
     {
         CancelAfkRequest();
         _afkCts = new CancellationTokenSource();
@@ -89,11 +101,22 @@ internal sealed partial class NarrowRiftUI
         var token = _afkCts.Token;
         var dc = _afkDcFilter;
         var soon = _afkIncludeSoon;
-        _afkTask = Task.Run(() => afkClient.FetchAsync(dc, soon, forceRefresh, token), token);
+        var targetHunt = activeHuntKey ?? (_afkSelectedHuntKey == KirlirgerHuntKey ? "Ihnuxokiy" : _afkSelectedHuntKey);
+        if (forceRefresh)
+            _afkPointsFetchedKeys.Clear();
+        _afkReqHuntKey = targetHunt;
+        var gen = Interlocked.Increment(ref _afkReqGen);
+        _afkTask = Task.Run(() => afkClient.FetchProgressiveAsync(dc, soon, forceRefresh, targetHunt, snap =>
+        {
+            if (Volatile.Read(ref _afkReqGen) == gen && !token.IsCancellationRequested)
+                Interlocked.Exchange(ref _afkPendingSnapshot, snap);
+        }, token), token);
     }
 
     private void CancelAfkRequest()
     {
+        Interlocked.Increment(ref _afkReqGen);
+        Interlocked.Exchange(ref _afkPendingSnapshot, null);
         if (_afkCts == null) return;
         try { _afkCts.Cancel(); } catch { }
         _afkCts.Dispose();
@@ -103,34 +126,68 @@ internal sealed partial class NarrowRiftUI
 
     private void PollAfkTask()
     {
+        var partial = Interlocked.Exchange(ref _afkPendingSnapshot, null);
+        if (partial != null)
+            ApplyAfkSnapshot(partial, isFinal: false);
+
         if (_afkTask is not { IsCompleted: true } task) return;
         _afkTask = null;
         try
         {
             var snap = task.GetAwaiter().GetResult();
-            _afkSnapshot = snap;
-            _afkError = "";
-            if (!_afkAutoPickedZone && snap.Blocks.Count > 0)
-            {
-                var bestKey = _afkSelectedHuntKey;
-                var bestScore = -1;
-                for (int i = 0; i < snap.Blocks.Count; i++)
-                {
-                    var b = snap.Blocks[i];
-                    var score = b.ForcedWorldCount * 100 + b.OpenWorldCount * 10 + b.SoonWorldCount;
-                    if (score > bestScore) { bestScore = score; bestKey = b.Hunt.HuntKey; }
-                }
-                _afkSelectedHuntKey = bestKey;
-                _afkAutoPickedZone = true;
-            }
-            foreach (var b in snap.Blocks)
-                SyncAfkOrderForHunt(b.Hunt.HuntKey);
+            ApplyAfkSnapshot(snap, isFinal: true);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             _afkError = ex.Message;
         }
+    }
+
+    private void ApplyAfkSnapshot(AfkSpotSnapshot snap, bool isFinal)
+    {
+        var prev = _afkSnapshot;
+        if (prev != null && prev.DcScope == snap.DcScope && prev.IncludeSoon == snap.IncludeSoon)
+        {
+            var mergedBlocks = new List<AfkSpotZoneBlock>(snap.Blocks.Count);
+            foreach (var b in snap.Blocks)
+            {
+                if (b.Hunt.HuntKey != _afkReqHuntKey && _afkPointsFetchedKeys.Contains(b.Hunt.HuntKey))
+                {
+                    var oldBlk = prev.Blocks.FirstOrDefault(x => x.Hunt.HuntKey == b.Hunt.HuntKey);
+                    if (oldBlk != null && oldBlk.ActivePoints.Count > b.ActivePoints.Count)
+                    {
+                        mergedBlocks.Add(oldBlk);
+                        continue;
+                    }
+                }
+                mergedBlocks.Add(b);
+            }
+            snap = snap with { Blocks = mergedBlocks };
+        }
+
+        _afkSnapshot = snap;
+        _afkError = "";
+        if (isFinal && !string.IsNullOrEmpty(_afkReqHuntKey))
+            _afkPointsFetchedKeys.Add(_afkReqHuntKey);
+
+        if (!_afkAutoPickedZone && snap.Blocks.Count > 0)
+        {
+            var bestKey = _afkSelectedHuntKey;
+            var bestScore = -1;
+            for (int i = 0; i < snap.Blocks.Count; i++)
+            {
+                var b = snap.Blocks[i];
+                var score = b.ForcedWorldCount * 100 + b.OpenWorldCount * 10 + b.SoonWorldCount;
+                if (score > bestScore) { bestScore = score; bestKey = b.Hunt.HuntKey; }
+            }
+            _afkSelectedHuntKey = bestKey;
+            _afkAutoPickedZone = true;
+            if (isFinal && bestKey != KirlirgerHuntKey && !_afkPointsFetchedKeys.Contains(bestKey) && _afkTask == null)
+                RequestAfkFetch(forceRefresh: false, activeHuntKey: bestKey);
+        }
+        foreach (var b in snap.Blocks)
+            SyncAfkOrderForHunt(b.Hunt.HuntKey);
     }
 
     private void SyncAfkOrderForHunt(string huntKey)
@@ -245,6 +302,22 @@ internal sealed partial class NarrowRiftUI
                         w));
                 }
             }
+            foreach (var w in _kirlSnapshot.PendingPointList)
+            {
+                if (!seenWorlds.Add($"{w.DataCenter}|{w.WorldName}")) continue;
+                var isForced = w.Stage == KirlirgerWorldStage.Forced;
+                var isCooling = w.Stage == KirlirgerWorldStage.Cooling;
+                var score = isForced ? 100000 + w.WindowPercent : isCooling ? -10000 + w.WindowPercent : w.WindowPercent;
+                var frac = isCooling ? 0.12f : w.WindowPercent / 100f;
+                rows.Add(new AfkRouteRow(
+                    $"{huntKey}|{w.DataCenter}|{w.WorldName}|pending",
+                    huntKey, KirlirgerClient.MobId, KirlirgerClient.HuntNameCn,
+                    KirlirgerClient.TerritoryId, KirlirgerClient.MapId, KirlirgerClient.ZoneNameCn,
+                    w.DataCenter, w.WorldName, 0, 0f, 0f, score,
+                    isForced ? Math.Max(100, w.WindowPercent) : w.WindowPercent, frac,
+                    FormatKirlStageShort(w, now), "后台温和排点中…",
+                    isForced, false, isCooling, 0, [], w, IsPointPending: true));
+            }
             return rows;
         }
 
@@ -282,6 +355,21 @@ internal sealed partial class NarrowRiftUI
                     w.GreenCount,
                     w.GreenPointIds));
             }
+        }
+        foreach (var w in block.PendingPointList)
+        {
+            if (!seenWorlds.Add($"{w.DataCenter}|{w.WorldName}")) continue;
+            var isForced = w.Stage == AfkSpotStage.Forced;
+            var isSoon = w.Stage == AfkSpotStage.Soon;
+            var score = isForced ? 100000 + w.Percent : isSoon ? -10000 - (int)Math.Clamp(w.RemainingToOpenSec, 0, 999999) : w.Percent;
+            rows.Add(new AfkRouteRow(
+                $"{huntKey}|{w.DataCenter}|{w.WorldName}|pending",
+                huntKey, block.Hunt.MobId, block.Hunt.NameCn,
+                block.Hunt.TerritoryId, block.Hunt.MapId, block.Hunt.ZoneCn,
+                w.DataCenter, w.WorldName, 0, 0f, 0f, score,
+                isForced ? Math.Max(100, w.Percent) : w.Percent,
+                isSoon ? 0.15f : w.Percent / 100f,
+                w.Tag, w.SubText, isForced, isSoon, false, 0, [], null, IsPointPending: true));
         }
         return rows;
     }
@@ -436,7 +524,8 @@ internal sealed partial class NarrowRiftUI
                 _afkIncludeSoon = includeSoon;
                 config.AfkSpotIncludeSoon = includeSoon;
                 config.Save();
-                RequestAfkFetch();
+                _afkPointsFetchedKeys.Clear();
+                RequestAfkFetch(forceRefresh: false, activeHuntKey: _afkSelectedHuntKey);
             }
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("勾选后，3 小时内即将进闸且已排点的服也加入列表");
@@ -457,16 +546,16 @@ internal sealed partial class NarrowRiftUI
         ImGui.BeginDisabled(loading || cooldown > 0);
         if (new TrainTheme(TrainButtonTone.Accent).Button(refLbl, new Vector2(refBtnW, 0)))
         {
-            RequestAfkFetch(forceRefresh: true);
-            RequestKirlirgerFetch(forceRefresh: true);
+            if (isKirl) RequestKirlirgerFetch(forceRefresh: true);
+            else RequestAfkFetch(forceRefresh: true, activeHuntKey: _afkSelectedHuntKey);
         }
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             var src = isKirl ? _kirlSnapshot?.SourceSummary : _afkSnapshot?.SourceSummary;
             ImGui.SetTooltip(cooldown > 0
-                ? $"刚刚已同步，{cooldown} 秒后可再次手动刷新（5 分钟共享缓存）"
-                : $"熊站优先，单点不再查雀巢；超限或仍剩多点时自动结合雀巢取交集{(!string.IsNullOrEmpty(src) ? $"\n本次来源：{src}" : "")}");
+                ? $"刚刚已同步，{cooldown} 秒后可再次手动刷新（15 分钟共享缓存，抓到死亡才清除）"
+                : $"先秒出计时列表，再于后台温和补齐当前地图绿点；15 分钟共享缓存，抓到死亡才清除{(!string.IsNullOrEmpty(src) ? $"\n本次来源：{src}" : "")}");
         }
 
         if (stamp.Length > 0)
@@ -514,7 +603,7 @@ internal sealed partial class NarrowRiftUI
             if (ImGui.BeginChild("##AfkLoadingBox", new Vector2(-1, bodyHeight), true))
             {
                 var msg = loading
-                    ? (isKirl ? "正在拉取奥山奇里格排点（熊站优先 · 多点合验雀巢 · 5 分钟共享缓存）…" : "正在拉取国服挂机 S 怪排点（熊站优先 · 多点合验雀巢 · 5 分钟共享缓存）…")
+                    ? (isKirl ? "正在拉取奥山奇里格计时列表（15 分钟缓存 · 抓到死亡才清除）…" : "正在拉取国服挂机 S 怪计时列表（15 分钟缓存 · 抓到死亡才清除）…")
                     : "点击右上角「刷新」加载点位";
                 var avail = ImGui.GetContentRegionAvail();
                 ImGui.SetCursorPos(new Vector2(MathF.Max(12f, (avail.X - ImGui.CalcTextSize(msg).X) * 0.5f), avail.Y * 0.44f));
@@ -551,8 +640,17 @@ internal sealed partial class NarrowRiftUI
         _afkAutoPickedZone = false;
         _afkSelectedKey = null;
         _afkResetScroll = true;
-        RequestAfkFetch();
-        RequestKirlirgerFetch();
+        _afkPointsFetchedKeys.Clear();
+        if (_afkSelectedHuntKey == KirlirgerHuntKey)
+        {
+            _afkSnapshot = null;
+            RequestKirlirgerFetch();
+        }
+        else
+        {
+            _kirlSnapshot = null;
+            RequestAfkFetch(forceRefresh: false, activeHuntKey: _afkSelectedHuntKey);
+        }
     }
 
     private void DrawAfkZoneCards(IReadOnlyList<AfkCardSpec> specs, float scale)
@@ -596,6 +694,14 @@ internal sealed partial class NarrowRiftUI
                 _afkSelectedKey = null;
                 _afkResetScroll = true;
                 _afkRowDrag.Cancel();
+                if (sp.HuntKey == KirlirgerHuntKey)
+                {
+                    EnsureKirlirgerFresh();
+                }
+                else if (!_afkPointsFetchedKeys.Contains(sp.HuntKey) && (_afkTask == null || _afkReqHuntKey != sp.HuntKey))
+                {
+                    RequestAfkFetch(forceRefresh: false, activeHuntKey: sp.HuntKey);
+                }
             }
             if (ImGui.IsItemHovered())
             {
@@ -663,8 +769,11 @@ internal sealed partial class NarrowRiftUI
             : 0f;
         var mainBudget = MathF.Max(110f * scale, sectionHeight - coolingReserve - (hasCooling ? 6f * scale : 0f));
 
-        TrainTheme.DrawSectionHeader($"可蹲车序 ({_afkVisibleRows.Count})", scale,
-            _afkVisibleRows.Count > 0 ? "长按行拖动 · 点「服务器」按熊站排 · 点「触发进度」按概率排" : "");
+        var pendingCount = isKirl ? (_kirlSnapshot?.PendingPointList.Count ?? 0) : (FindAfkBlock(huntKey)?.PendingPointList.Count ?? 0);
+        var headerSuffix = pendingCount > 0
+            ? $"后台正在温和补齐 {pendingCount} 服排点…"
+            : (_afkVisibleRows.Count > 0 ? "长按行拖动 · 点「服务器」按熊站排 · 点「触发进度」按概率排" : "");
+        TrainTheme.DrawSectionHeader($"可蹲车序 ({_afkVisibleRows.Count})", scale, headerSuffix);
 
         var footerBarH = ImGui.GetFrameHeight() + 6f * scale;
         var tableHeight = MathF.Max(76f * scale, mainBudget - ImGui.GetTextLineHeightWithSpacing() - footerBarH);
@@ -734,45 +843,61 @@ internal sealed partial class NarrowRiftUI
                     ImGui.AlignTextToFramePadding();
                     var isSelected = _afkSelectedKey == row.RowKey;
                     var rowLabel = $"{i + 1}. {row.WorldName}" + (row.GreenCount >= 2 ? $" [{row.GreenCount}点]" : "");
-                    if (_afkRowDrag.Selectable(row, rowLabel, isSelected))
+                    if (row.IsPointPending)
                     {
-                        _afkSelectedKey = row.RowKey;
-                        OpenAfkRowMap(row);
+                        ImGui.TextUnformatted(rowLabel);
+                        if (ImGui.IsItemHovered())
+                            ImGui.SetTooltip($"{row.DataCenter} · {row.WorldName}\n{row.Tag} · {row.SubText}\n正在后台低频补齐绿点…");
                     }
-                    if (!_afkRowDrag.Dragging && ImGui.IsItemHovered())
-                        DrawAfkRowTooltip(row, stripeCol, now);
-                    if (ImGui.BeginPopupContextItem("##AfkRowCtx"))
+                    else
                     {
-                        if (ImGui.MenuItem("弹出地图标点")) OpenAfkRowMap(row);
-                        if (ImGui.MenuItem("前往"))
+                        if (_afkRowDrag.Selectable(row, rowLabel, isSelected))
                         {
-                            var wid = TryResolveWorldId(row.WorldName);
-                            if (wid == 0)
-                                _afkActionStatus = $"未找到服务器「{row.WorldName}」的 ID，请确认当前在国服区。";
-                            else if (automation.TryGoToSpotAndLand(wid, row.TerritoryId, row.MapId,
-                                new Vector2(row.X, row.Y), $"{row.WorldName} {row.ZoneCn} #{row.PointId}", out var err))
-                                _afkActionStatus = automation.SpotTravelStatus;
-                            else
-                                _afkActionStatus = string.IsNullOrWhiteSpace(err) ? "前往未能发起" : err;
+                            _afkSelectedKey = row.RowKey;
+                            OpenAfkRowMap(row);
                         }
-                        ImGui.Separator();
-                        if (ImGui.MenuItem("移出列表"))
+                        if (!_afkRowDrag.Dragging && ImGui.IsItemHovered())
+                            DrawAfkRowTooltip(row, stripeCol, now);
+                        if (ImGui.BeginPopupContextItem("##AfkRowCtx"))
                         {
-                            _afkHiddenKeys.Add(row.RowKey);
-                            if (_afkSelectedKey == row.RowKey) _afkSelectedKey = null;
+                            if (ImGui.MenuItem("弹出地图标点")) OpenAfkRowMap(row);
+                            if (ImGui.MenuItem("前往"))
+                            {
+                                var wid = TryResolveWorldId(row.WorldName);
+                                if (wid == 0)
+                                    _afkActionStatus = $"未找到服务器「{row.WorldName}」的 ID，请确认当前在国服区。";
+                                else if (automation.TryGoToSpotAndLand(wid, row.TerritoryId, row.MapId,
+                                    new Vector2(row.X, row.Y), $"{row.WorldName} {row.ZoneCn} #{row.PointId}", out var err))
+                                    _afkActionStatus = automation.SpotTravelStatus;
+                                else
+                                    _afkActionStatus = string.IsNullOrWhiteSpace(err) ? "前往未能发起" : err;
+                            }
+                            ImGui.Separator();
+                            if (ImGui.MenuItem("移出列表"))
+                            {
+                                _afkHiddenKeys.Add(row.RowKey);
+                                if (_afkSelectedKey == row.RowKey) _afkSelectedKey = null;
+                            }
+                            ImGui.EndPopup();
                         }
-                        ImGui.EndPopup();
                     }
 
                     ImGui.TableSetColumnIndex(1);
                     ImGui.AlignTextToFramePadding();
-                    if (ImGui.Selectable($"({row.X:0.00}, {row.Y:0.00})##ac{i}"))
+                    if (row.IsPointPending)
                     {
-                        _afkSelectedKey = row.RowKey;
-                        OpenAfkRowMap(row);
+                        ImGui.TextDisabled("排点中…");
                     }
-                    if (!_afkRowDrag.Dragging && ImGui.IsItemHovered())
-                        DrawAfkRowTooltip(row, stripeCol, now);
+                    else
+                    {
+                        if (ImGui.Selectable($"({row.X:0.00}, {row.Y:0.00})##ac{i}"))
+                        {
+                            _afkSelectedKey = row.RowKey;
+                            OpenAfkRowMap(row);
+                        }
+                        if (!_afkRowDrag.Dragging && ImGui.IsItemHovered())
+                            DrawAfkRowTooltip(row, stripeCol, now);
+                    }
 
                     ImGui.TableSetColumnIndex(2);
                     DrawProgressPill(row.Tag, row.Fraction, stripeCol, progColW - 6f * scale, scale);
@@ -780,7 +905,15 @@ internal sealed partial class NarrowRiftUI
                         DrawAfkRowTooltip(row, stripeCol, now);
 
                     ImGui.TableSetColumnIndex(3);
-                    DrawAfkRowActionButtons(row, scale);
+                    if (row.IsPointPending)
+                    {
+                        ImGui.AlignTextToFramePadding();
+                        ImGui.TextDisabled("等待排点");
+                    }
+                    else
+                    {
+                        DrawAfkRowActionButtons(row, scale);
+                    }
 
                     ImGui.PopID();
                 }
@@ -971,6 +1104,13 @@ internal sealed partial class NarrowRiftUI
 
     private void DrawAfkBlockPointCardsInner(AfkSpotZoneBlock block, DateTimeOffset now, float scale)
     {
+        if (block.PendingPointList.Count > 0)
+        {
+            var pItems = string.Join(" · ", block.PendingPointList.Select(p => p.WorldName));
+            DrawMultiPointStrip($"后台温和排点中（剩余 {block.PendingPointList.Count} 服）：{pItems}",
+                "计时列表已秒出，正在按低频礼貌限制逐服补齐绿点（关窗即停）", scale);
+            ImGui.Spacing();
+        }
         if (block.MultiPointWorlds.Count > 0)
         {
             var items = string.Join(" · ", block.MultiPointWorlds.Select(m => $"{m.WorldName}({m.GreenCount}点)"));
@@ -1020,6 +1160,13 @@ internal sealed partial class NarrowRiftUI
 
     private void DrawKirlPointCardsInner(KirlirgerSnapshot snap, DateTimeOffset now, float scale)
     {
+        if (snap.PendingPointList.Count > 0)
+        {
+            var pItems = string.Join(" · ", snap.PendingPointList.Select(p => p.WorldName));
+            DrawMultiPointStrip($"后台温和排点中（剩余 {snap.PendingPointList.Count} 服）：{pItems}",
+                "计时列表已秒出，正在按低频礼貌限制逐服补齐绿点（关窗即停）", scale);
+            ImGui.Spacing();
+        }
         if (snap.MultiPointWorlds.Count > 0)
         {
             var items = string.Join(" · ", snap.MultiPointWorlds.Select(m => $"{m.WorldName}({m.GreenPoints.Count}点)"));

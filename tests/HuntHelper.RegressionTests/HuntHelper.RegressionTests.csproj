@@ -91,5 +91,9 @@
     <Compile Include="..\..\HuntHelper\Preset.cs" Link="Production\Preset.cs" />
     <Compile Include="..\..\HuntHelper\Utilities\WorldTabOrder.cs" Link="Production\WorldTabOrder.cs" />
     <Compile Include="..\..\HuntHelper\Utilities\WorldTravelQueueModel.cs" Link="Production\WorldTravelQueueModel.cs" />
+    <Compile Include="..\..\HuntHelper\Utilities\STriggerCatalog.cs" Link="Production\STriggerCatalog.cs" />
+    <Compile Include="..\..\HuntHelper\Utilities\WeeEaCensus.cs" Link="Production\WeeEaCensus.cs" />
+    <Compile Include="..\..\HuntHelper\Managers\STriggerCounterStore.cs" Link="Production\STriggerCounterStore.cs" />
+    <Compile Include="..\..\HuntHelper\Managers\STriggerFateTracker.cs" Link="Production\STriggerFateTracker.cs" />
   </ItemGroup>
 </Project>

@@ -18,15 +18,15 @@ internal static class DRRulesChecks
         var points = new[] { new Vector3(700, 40, 0), new Vector3(800, -170, 0) };
         _ = DRCoveragePlanner.Plan(new(0, 37, 0), points, new[] { 0, 1 }, [], p => { inputs.Add(p); return p; }).ToArray();
         Check(inputs.Count == 7 && inputs.Take(2).SequenceEqual(new[] { new Vector3(700, 37, 0), new Vector3(800, 37, 0) }));
-        Check(Vector3.Distance(inputs[2], new(420, 37, 0)) < .001f && Vector3.Distance(inputs[3], new(520, 37, 0)) < .001f);
+        Check(Vector3.Distance(inputs[2], new(570, 37, 0)) < .001f && Vector3.Distance(inputs[3], new(670, 37, 0)) < .001f);
         Check(inputs.All(p => p.Y == 37));
     }
     private static void ResolvedGeometry()
     {
-        var plans = DRCoveragePlanner.Plan(Vector3.Zero, [new(700, 1, 0)], new[] { 0 }, [], _ => new Vector3(410, -77, 0))
+        var plans = DRCoveragePlanner.Plan(Vector3.Zero, [new(700, 1, 0)], new[] { 0 }, [], _ => new Vector3(560, -77, 0))
             .Where(p => p != null).Select(p => p!).ToArray();
-        Check(plans.Length == 2 && plans.All(p => p.Destination == new Vector3(410, -77, 0) &&
-            p.Coverage == 1 && Math.Abs(p.Seconds - (410f / 12 + .25f)) < .001f));
+        Check(plans.Length == 2 && plans.All(p => p.Destination == new Vector3(560, -77, 0) &&
+            p.Coverage == 1 && Math.Abs(p.Seconds - (560f / 12 + .8f)) < .001f));
         Check(!DRCoveragePlanner.Plan(Vector3.Zero, [new(700, 1, 0)], new[] { 0 }, [], _ => new Vector3(1100, 0, 0)).Any(p => p != null));
     }
     private static void NearestCrystal()
@@ -35,8 +35,9 @@ internal static class DRRulesChecks
             new PatrolCoverageCrystal(new(1, "nearest", null), new(500, 900)),
             new PatrolCoverageCrystal(new(2, "farther but more coverage", null), new(1600, 0)) };
         var plans = DRCoveragePlanner.Plan(new(-2000, 0, 0), [new(700, 0, 0), new(1500, 0, 0)], new[] { 0, 1 }, crystals,
-            _ => new Vector3(500, 0, 0)).Where(p => p != null).Select(p => p!).ToArray();
-        Check(plans.Length > 0 && plans.All(p => p.Crystal?.Crystal.Id == 1 && Math.Abs(p.Seconds - 85.5f) < .001f));
+            _ => new Vector3(580, 0, 0)).Where(p => p != null).Select(p => p!).ToArray();
+        var dist = MathF.Sqrt(MathF.Pow(580 - 500, 2) + MathF.Pow(0 - 900, 2));
+        Check(plans.Length > 0 && plans.All(p => p.Crystal?.Crystal.Id == 1 && Math.Abs(p.Seconds - (10f + dist / 12f + 1.6f)) < .001f));
     }
     private static void EntryCrystal()
     {
@@ -53,10 +54,10 @@ internal static class DRRulesChecks
     {
         var target = new Vector3(10, 37, 20);
         var retries = DRCoveragePlanner.RetryTargets(target, target).ToArray();
-        Check(retries.Length == 19 && retries[0] == target && retries[1] == target with { Y = 1024 } &&
+        Check(retries.Length == 11 && retries[0] == target && retries[1] == target with { Y = 1024 } &&
             retries[^1] == target with { Y = -1024 });
         Check(retries.Skip(2).Take(8).All(p => Math.Abs(DRCoveragePlanner.DistanceSquared(p, target) - 6400) < .01f));
-        Check(DRCoveragePlanner.ObservationMs == 250 && DRCoveragePlanner.DetectionRadius == 400 &&
-            DRCoveragePlanner.PlanningRadius == 300 && DRCoveragePlanner.ArrivalRadius == 20);
+        Check(DRCoveragePlanner.ObservationMs == 800 && DRCoveragePlanner.DetectionRadius == 200 &&
+            DRCoveragePlanner.PlanningRadius == 150 && DRCoveragePlanner.ArrivalRadius == 20);
     }
 }

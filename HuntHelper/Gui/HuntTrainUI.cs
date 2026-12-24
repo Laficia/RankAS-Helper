@@ -707,39 +707,48 @@ public partial class HuntTrainUI : IDisposable
             }
         });
 
-        if (!_isS || (!_patrolActive() && _navigation.OwnsMovement))
+        ImGui.Spacing();
+        DrawCard("##SetCardQuick", "快捷与联动", "", innerWidth =>
         {
-            ImGui.Spacing();
-            DrawCard("##SetCardQuick", "快捷与联动", "", innerWidth =>
+            if (!_isS)
             {
-                if (!_isS)
+                if (ImGui.BeginTable("##TrainQuickGrid", 2, ImGuiTableFlags.SizingStretchSame, new Vector2(innerWidth, 0)))
                 {
-                    if (ImGui.BeginTable("##TrainQuickGrid", 2, ImGuiTableFlags.SizingStretchSame, new Vector2(innerWidth, 0)))
-                    {
-                        ImGui.TableNextRow();
-                        ImGui.TableSetColumnIndex(0);
-                        var enableTraffic = _settings.EnableTrafficMacro;
-                        if (ImGui.Checkbox("堵车模式", ref enableTraffic))
-                        { _settings.EnableTrafficMacro = enableTraffic; changed = true; }
-                        ImGuiUtil.ImGui_HoveredToolTip("默认关闭。开启后在 A 车悬浮条显示「堵车」按钮，自动发下一只怪最近大水晶等待（有分线则直接发 A 怪点位）。");
-                        ImGui.TableSetColumnIndex(1);
-                        var autoBroadcast = _settings.ATrainAutoBroadcast;
-                        if (ImGui.Checkbox("自动播报", ref autoBroadcast))
-                        { _settings.ATrainAutoBroadcast = autoBroadcast; changed = true; }
-                        ImGuiUtil.ImGui_HoveredToolTip("默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在「功能 → 喊话模板 → A 80%播报」修改）；降至 30% 血自动播报下一站；击杀后再补发一次当前的下一站并自动切换地图标点。");
-                        ImGui.TableNextRow();
-                        ImGui.TableSetColumnIndex(0);
-                        var clickCoordOpensMap = _settings.ClickCoordOpensMap;
-                        if (ImGui.Checkbox("点击坐标同时打开地图", ref clickCoordOpensMap))
-                        { _settings.ClickCoordOpensMap = clickCoordOpensMap; changed = true; }
-                        ImGuiUtil.ImGui_HoveredToolTip("默认开启。点击 A/S 怪行的「坐标」按钮（或悬浮条发坐标）时，与点击怪名一样弹出游戏地图并标点。");
-                        ImGui.EndTable();
-                    }
+                    ImGui.TableNextRow();
+                    ImGui.TableSetColumnIndex(0);
+                    var enableTraffic = _settings.EnableTrafficMacro;
+                    if (ImGui.Checkbox("堵车模式", ref enableTraffic))
+                    { _settings.EnableTrafficMacro = enableTraffic; changed = true; }
+                    ImGuiUtil.ImGui_HoveredToolTip("默认关闭。开启后在 A 车悬浮条显示「堵车」按钮，自动发下一只怪最近大水晶等待（有分线则直接发 A 怪点位）。");
+                    ImGui.TableSetColumnIndex(1);
+                    var autoBroadcast = _settings.ATrainAutoBroadcast;
+                    if (ImGui.Checkbox("自动播报", ref autoBroadcast))
+                    { _settings.ATrainAutoBroadcast = autoBroadcast; changed = true; }
+                    ImGuiUtil.ImGui_HoveredToolTip("默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在「功能 → 喊话模板 → A 80%播报」修改）；降至 30% 血自动播报下一站；击杀后自动切换地图标点，并在奖励结算弹出后立即补发一次当前的下一站。");
+                    ImGui.TableNextRow();
+                    ImGui.TableSetColumnIndex(0);
+                    var clickCoordOpensMap = _settings.ClickCoordOpensMap;
+                    if (ImGui.Checkbox("点击坐标同时打开地图", ref clickCoordOpensMap))
+                    { _settings.ClickCoordOpensMap = clickCoordOpensMap; changed = true; }
+                    ImGuiUtil.ImGui_HoveredToolTip("默认开启。点击 A/S 怪行的「坐标」按钮（或悬浮条发坐标）时，与点击怪名一样弹出游戏地图并标点。");
+                    ImGui.TableSetColumnIndex(1);
+                    var autoTeleportZone = _settings.ATrainAutoTeleportOnZoneClear;
+                    if (ImGui.Checkbox("整图打完自动传送", ref autoTeleportZone))
+                    { _settings.ATrainAutoTeleportOnZoneClear = autoTeleportZone; changed = true; }
+                    ImGuiUtil.ImGui_HoveredToolTip("默认关闭。本服当前地图（及当前分线）的 A 怪全部击杀后，自动传送到下一张图最近已解锁大水晶。战斗中会自动预存，脱战后传送；如同时开启自动播报，会先补发完下一站再传。");
+                    ImGui.EndTable();
                 }
-                if (!_patrolActive() && _navigation.OwnsMovement && new TrainTheme(TrainButtonTone.Neutral).Button("停止移动"))
-                    _navigation.Stop();
-            });
-        }
+            }
+            else
+            {
+                var showTriggerOverlay = _config.ShowSTriggerOverlay;
+                if (ImGui.Checkbox("触发悬浮窗", ref showTriggerOverlay))
+                { _config.ShowSTriggerOverlay = showTriggerOverlay; changed = true; }
+                ImGuiUtil.ImGui_HoveredToolTip("默认关闭（也可用 /hhsc 切换）。开启后仅在进入 2.0~7.0 对应 S 怪地图时自动浮现，包含农怪/采集/舍弃(鱼粉、鸟蛋、秧鸡肉)/HQ 牛排/连续危命/小异亚人数统计与 ET 月相提示。");
+            }
+            if (!_patrolActive() && _navigation.OwnsMovement && new TrainTheme(TrainButtonTone.Neutral).Button("停止移动"))
+                _navigation.Stop();
+        });
 
         if (!changed) return;
         SaveSettings();
@@ -1196,6 +1205,68 @@ public partial class HuntTrainUI : IDisposable
         _selectedIndex = nextIndex == -1 ? VisibleIndices.FirstOrDefault(0) : nextIndex;
     }
 
+    private readonly List<int> _qbLiving = new();
+    private HuntTrainMob? _transferCacheTarget;
+    private long _transferCacheAtMs;
+    private uint _transferCacheWorldId;
+    private bool _transferCacheAllWorlds;
+    private ATrainAllFilter _transferCacheAllFilter;
+    private int? _transferCacheVersion;
+    private int _transferCacheOrderCount;
+
+    internal HuntTrainMob? ResolveTransferTarget(HuntTrainMob? current = null, bool useCache = false)
+    {
+        var currentWorldId = current?.WorldID
+            ?? (!AllWorldsSelected ? _trainManager.SelectedWorldId : (SelectedMacroMob?.WorldID ?? _trainManager.CurrentWorldId));
+        var orderCount = _settings.HuntTrainWorldTabOrder?.Count ?? 0;
+        var hasAllFilter = HasActiveAllAFilter;
+        int? selVer = null;
+        if (!hasAllFilter)
+        {
+            selVer = AllWorldsSelected
+                ? _versions.SelectedGroup(DisplayWorldId, CurrentGroups()).Version
+                : _versions.SelectedGroup(DisplayWorldId, _versions.Groups(_trainManager.HuntTrain)).Version;
+        }
+        var now = Environment.TickCount64;
+        if (useCache && now - _transferCacheAtMs < 250 &&
+            _transferCacheWorldId == currentWorldId &&
+            _transferCacheAllWorlds == AllWorldsSelected &&
+            _transferCacheAllFilter == (hasAllFilter ? _allAFilter : ATrainAllFilter.All) &&
+            _transferCacheVersion == selVer &&
+            _transferCacheOrderCount == orderCount)
+        {
+            if (_transferCacheTarget is not { Dead: true })
+                return _transferCacheTarget;
+        }
+
+        var allMobs = _trainManager.GetAllTrainRecords(_settings.HuntTrainWorldTabOrder);
+        HuntTrainMob? result = null;
+        if (allMobs.Count > 0)
+        {
+            Func<HuntTrainMob, bool>? preferred = null;
+            if (hasAllFilter)
+            {
+                var filter = _allAFilter;
+                preferred = m => ATrainAllFilterHelper.Matches(_versions.VersionOf(m), filter);
+            }
+            else if (selVer.HasValue)
+            {
+                var v = selVer.Value;
+                preferred = m => _versions.VersionOf(m) == v;
+            }
+            result = TrainVersionFilter.FindNextWorldFirstLiving(allMobs, currentWorldId, preferred);
+        }
+
+        _transferCacheTarget = result;
+        _transferCacheAtMs = now;
+        _transferCacheWorldId = currentWorldId;
+        _transferCacheAllWorlds = AllWorldsSelected;
+        _transferCacheAllFilter = hasAllFilter ? _allAFilter : ATrainAllFilter.All;
+        _transferCacheVersion = selVer;
+        _transferCacheOrderCount = orderCount;
+        return result;
+    }
+
     internal void DrawQuickBar()
     {
         if (!_settings.ShowQuickBar) return;
@@ -1205,7 +1276,8 @@ public partial class HuntTrainUI : IDisposable
         {
             if (_selectedIndex >= 0 && _selectedIndex < records.Count && records[_selectedIndex].Dead)
                 SelectNext();
-            var living = new List<int>();
+            _qbLiving.Clear();
+            var living = _qbLiving;
             for (var i = 0; i < visible.Count; i++)
                 if (!records[visible[i]].Dead) living.Add(visible[i]);
             var curIdx = _selectedIndex >= 0 && _selectedIndex < records.Count && !records[_selectedIndex].Dead && visible.Contains(_selectedIndex)
@@ -1227,9 +1299,10 @@ public partial class HuntTrainUI : IDisposable
                 for (var i = visible.Count - 1; i >= 0; i--)
                     if (records[visible[i]].Dead) { prevDeadAIdx = visible[i]; break; }
 
+            var transferTarget = ResolveTransferTarget(current, useCache: true);
             HuntQuickBarUI.DrawA(
                 _settings, _config.WindowBgOpacity, v => { _config.WindowBgOpacity = v; _config.Save(); }, _config.Save,
-                current, next, livingPos, living.Count, hp,
+                current, next, transferTarget, livingPos, living.Count, hp,
                 current != null && tpHint.Length == 0,
                 current != null ? TeleportTooltip(current, tpHint) : "",
                 living.Count > 0,
@@ -1260,7 +1333,12 @@ public partial class HuntTrainUI : IDisposable
                     var target = next ?? current;
                     if (target != null) _macros?.SendTrafficMacro(target);
                 },
-                onTransfer: () => { if (current != null) _macros?.SendTransferMacro(current); },
+                onTransfer: () =>
+                {
+                    var target = ResolveTransferTarget(current);
+                    if (target != null) _macros?.SendTransferMacro(target);
+                    else _trainActionMessage = "暂无下一个有存活 A 怪的服务器";
+                },
                 onCopyRoute: () =>
                 {
                     var code = CreateExportCode(AllWorldsSelected ? TrainExportScope.AllServers : TrainExportScope.Server, aliveOnly: true)

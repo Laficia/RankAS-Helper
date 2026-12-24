@@ -51,7 +51,24 @@ internal sealed partial class NarrowRiftUI : IDisposable
     private readonly List<uint> _tabOrder = new(4);
 
     private readonly Dictionary<string, uint> _worldNameToId = new(StringComparer.Ordinal);
+    private int _riftKillDirty;
+    private int _afkKillDirty;
+    private int _kirlKillDirty;
     internal Func<uint, uint, uint, uint, bool>? FocusSTrainRecord { get; set; }
+
+    /// <summary>
+    /// Marks a point-center mob stale after a local kill evicted its cache entry.
+    /// Does NOT issue any network request while the window is closed.
+    /// </summary>
+    internal void NotifyMobKilled(uint mobId)
+    {
+        if (mobId == NarrowRiftBucketClient.MobId)
+            System.Threading.Interlocked.Exchange(ref _riftKillDirty, 1);
+        else if (mobId == KirlirgerClient.MobId)
+            System.Threading.Interlocked.Exchange(ref _kirlKillDirty, 1);
+        else
+            System.Threading.Interlocked.Exchange(ref _afkKillDirty, 1);
+    }
 
     internal NarrowRiftUI(
         HuntRiftStore store,
@@ -231,14 +248,37 @@ internal sealed partial class NarrowRiftUI : IDisposable
         }
         else if (tab == PointCenterTab.Afk)
         {
-            EnsureAfkFresh();
-            EnsureKirlirgerFresh();
+            if (_afkSelectedHuntKey == KirlirgerHuntKey) EnsureKirlirgerFresh();
+            else EnsureAfkFresh();
         }
         else if (tab == PointCenterTab.SSMinion)
         {
             _ssFollowCurrentZone = true;
             var cur = currentTerritory();
             _ssSelectedTerritory = SSMinionCatalog.TryGetZone(cur, out _) ? cur : 0u;
+        }
+    }
+
+    private void ConsumeKillInvalidations()
+    {
+        if (System.Threading.Interlocked.Exchange(ref _riftKillDirty, 0) != 0)
+        {
+            _riftSnapshot = null;
+            if (_activeTab == PointCenterTab.Rift)
+                RequestRiftFetch(forceRefresh: false);
+        }
+        if (System.Threading.Interlocked.Exchange(ref _afkKillDirty, 0) != 0)
+        {
+            _afkSnapshot = null;
+            _afkPointsFetchedKeys.Clear();
+            if (_activeTab == PointCenterTab.Afk && _afkSelectedHuntKey != KirlirgerHuntKey)
+                RequestAfkFetch(forceRefresh: false, activeHuntKey: _afkSelectedHuntKey);
+        }
+        if (System.Threading.Interlocked.Exchange(ref _kirlKillDirty, 0) != 0)
+        {
+            _kirlSnapshot = null;
+            if (_activeTab == PointCenterTab.Afk && _afkSelectedHuntKey == KirlirgerHuntKey)
+                RequestKirlirgerFetch(forceRefresh: false);
         }
     }
 
@@ -261,6 +301,7 @@ internal sealed partial class NarrowRiftUI : IDisposable
     {
         if (!_open) return;
 
+        ConsumeKillInvalidations();
         PollRiftTask();
         PollAfkTask();
         PollKirlirgerTask();
@@ -392,7 +433,7 @@ internal sealed partial class NarrowRiftUI : IDisposable
             SwitchTab(nextTab);
         }
 
-        // Right-aligned live macro/travel indicator
+        // Right-aligned live macro/travel indicator + compact S trigger HUD toggle
         if (macroBusy())
         {
             var label = "取消发宏";
@@ -405,18 +446,18 @@ internal sealed partial class NarrowRiftUI : IDisposable
         }
         else
         {
-            var hint = _activeTab switch
+            var trigLabel = config.ShowSTriggerOverlay ? "触发窗:开" : "触发窗";
+            var trigW = ImGui.CalcTextSize(trigLabel).X + 16f * scale;
+            if (TryRightAlignSameLine(trigW, 8f * scale))
             {
-                PointCenterTab.Rift => "天外天垓 · 熊站优先 / 雀巢合验",
-                PointCenterTab.Afk => "国服挂机 S 怪 · 熊站优先 / 雀巢合验",
-                PointCenterTab.Kirlirger => "奥阔帕恰山 · 新月薄雾窗口",
-                _ => "5.0 ~ 7.0 SS 前置与本体位置播报",
-            };
-            var hintW = ImGui.CalcTextSize(hint).X;
-            if (TryRightAlignSameLine(hintW, 12f * scale))
-            {
-                ImGui.AlignTextToFramePadding();
-                ImGui.TextDisabled(hint);
+                var tone = config.ShowSTriggerOverlay ? TrainButtonTone.Accent : TrainButtonTone.Neutral;
+                if (new TrainTheme(tone).Button(trigLabel, new Vector2(trigW, 0)))
+                {
+                    config.ShowSTriggerOverlay = !config.ShowSTriggerOverlay;
+                    config.Save();
+                }
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("开关「S 怪触发悬浮窗」（默认关闭；也可在 S 车设置或输入 /hhsc 切换）。\n开启后仅在进入对应 2.0~7.0 S 怪地图时自动显示。");
             }
         }
 

@@ -20,6 +20,7 @@ public sealed partial class HuntPointMacroUI
     internal Action<string, float>? SetQuickBarOpacity { get; set; }
     internal Func<bool>? GetEnableTrafficMacro { get; set; }
     internal Action<bool>? SetEnableTrafficMacro { get; set; }
+    internal Action<HuntMacroEntry, string>? SendSavedEntry { get; set; }
     internal HuntMacroLibrary Library => _library;
     private readonly HuntMacroLibrary _library;
     private readonly Action _save, _cancel;
@@ -277,6 +278,7 @@ public sealed partial class HuntPointMacroUI
         if (entry.CopyOnly) _status = CopyPageText(entry, entry.Text);
         else if (entry.NeedsTime) _status = "请先把【时间】改为计划时间并保存。";
         else if (_busy()) _status = "坐标宏正在发送，请稍候或取消剩余发送。";
+        else if (SendSavedEntry != null) { SendSavedEntry(entry, entry.SendRank(_sourceRank)); _status = ""; }
         else if (_send != null) { _send(entry.SendText, entry.SendRank(_sourceRank)); _status = ""; }
         else _status = "发送接口尚未就绪";
     }

@@ -2,7 +2,7 @@
   "Author": "img02 / Laficia",
   "Name": "RankA/S Helper",
   "Punchline": "魔改自 HuntHelper（HHT），你开 28 服 A 车，S 车也开。",
-  "Changelog": "A 车自动播报在怪物被击杀时会补发一次当前的下一站，并自动将地图标点与选中项切到下一只。",
+  "Changelog": "新增可关闭的 S 怪触发悬浮窗（2.0～7.0 自动计数、危命追踪与小异亚人数），点位中心改为先出计时再后台补点并延至 15 分钟缓存，完善 A 车转站、巡逻补全、奖励结算补发及整图打完自动传送。",
   "Description": "基于 img02/HuntHelper 的国服定制版。输入 /hht 打开 A 车，/hhs 打开 S 车，/hh 打开狩猎地图。\n支持按区服和版本管理车序、导入导出分享码、同步 Sonar 与雀巢播报、自定义报点宏，以及 A 怪自动巡点、S 车带车和跨服联动。",
   "Tags": [
     "RankA helper",

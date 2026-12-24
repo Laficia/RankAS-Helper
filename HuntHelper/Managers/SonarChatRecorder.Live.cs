@@ -18,16 +18,26 @@ public sealed partial class SonarChatRecorder
     internal Func<uint, SnapshotMap>? ResolveMap { get; set; }
     internal Action? SaveWorldOrder { get; set; }
 
+    internal event Action<uint, uint, string>? SKillObserved;
     private bool _sRecording;
     private readonly Dictionary<(uint World, uint Mob, uint Territory, uint Instance), DateTime> _sKills = new();
 
     private static (uint World, uint Mob, uint Territory, uint Instance) SpawnKey(uint world, uint mob, uint territory, uint instance) =>
         (world, mob, HuntMobMarkerPalette.IsSSMain(mob) ? territory : 0u, instance);
 
-    internal void RememberSKill(HuntTrainMob mob, DateTime time)
+    internal void RememberSKill(HuntTrainMob mob, DateTime time) => RememberSKillCore(mob, time, notify: true);
+
+    private void RememberSKillCore(HuntTrainMob mob, DateTime time, bool notify)
     {
         var key = SpawnKey(mob.WorldID, mob.MobID, mob.TerritoryID, mob.Instance);
-        if (!_sKills.TryGetValue(key, out var previous) || previous < time) _sKills[key] = time;
+        var updated = false;
+        if (!_sKills.TryGetValue(key, out var previous) || previous < time)
+        {
+            _sKills[key] = time;
+            updated = true;
+        }
+        if (notify && updated && !string.IsNullOrWhiteSpace(mob.WorldName))
+            SKillObserved?.Invoke(mob.MobID, mob.TerritoryID, mob.WorldName);
     }
 
     private bool StaleSReport(uint world, uint mob, uint territory, uint instance, DateTime sighting) =>
@@ -39,10 +49,10 @@ public sealed partial class SonarChatRecorder
         // Recover recent kills even after a clear and reload. Never use a backup to add train rows.
         foreach (var snapshot in _s.Snapshots.List())
             foreach (var row in snapshot.Records)
-                if (row.HasConfirmedKill) RememberSKill(row, row.LatestKillUtc!.Value);
-                else if (row.Dead && snapshot.Operation == "清理死亡") RememberSKill(row, row.LastSeenUTC);
+                if (row.HasConfirmedKill) RememberSKillCore(row, row.LatestKillUtc!.Value, notify: false);
+                else if (row.Dead && snapshot.Operation == "清理死亡") RememberSKillCore(row, row.LastSeenUTC, notify: false);
         foreach (var row in _s.GetAllTrainRecords())
-            if (row.HasConfirmedKill) RememberSKill(row, row.LatestKillUtc!.Value);
+            if (row.HasConfirmedKill) RememberSKillCore(row, row.LatestKillUtc!.Value, notify: false);
         _s.ReconcileRecordedSKills();
     }
 

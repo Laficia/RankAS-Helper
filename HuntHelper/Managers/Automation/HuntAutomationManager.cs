@@ -897,7 +897,8 @@ public sealed class HuntAutomationManager : IPatrolHost, IDisposable
             .ToDictionary(w => w.WorldID);
         var order = new List<uint>(_config.HuntTrainWorldTabOrder ?? new());
         WorldTabOrder.Synchronize(order, worlds.Keys);
-        Session.Start(Array.Empty<PatrolRoute>(), new PatrolOptions
+        var fillRoutes = GetMaps(PatrolRouteMode.DRCoverage) is { Count: > 0 } drMaps ? drMaps : Maps;
+        Session.Start(fillRoutes, new PatrolOptions
         {
             RouteMode = PatrolRouteMode.RecordedPatrol,
             Worlds = order.Select(id => worlds[id]).ToList(),

@@ -14,6 +14,8 @@ internal sealed partial class NarrowRiftUI
 
     private string _kirlDcFilter = "";
     private KirlirgerSnapshot? _kirlSnapshot;
+    private KirlirgerSnapshot? _kirlPendingSnapshot;
+    private long _kirlReqGen;
     private Task<KirlirgerSnapshot>? _kirlTask;
     private CancellationTokenSource? _kirlCts;
     private string _kirlError = "";
@@ -34,11 +36,18 @@ internal sealed partial class NarrowRiftUI
         _kirlError = "";
         var token = _kirlCts.Token;
         var dc = _kirlDcFilter;
-        _kirlTask = Task.Run(() => kirlirgerClient.FetchAsync(dc, forceRefresh, token), token);
+        var gen = Interlocked.Increment(ref _kirlReqGen);
+        _kirlTask = Task.Run(() => kirlirgerClient.FetchProgressiveAsync(dc, forceRefresh, snap =>
+        {
+            if (Volatile.Read(ref _kirlReqGen) == gen && !token.IsCancellationRequested)
+                Interlocked.Exchange(ref _kirlPendingSnapshot, snap);
+        }, token), token);
     }
 
     private void CancelKirlirgerRequest()
     {
+        Interlocked.Increment(ref _kirlReqGen);
+        Interlocked.Exchange(ref _kirlPendingSnapshot, null);
         if (_kirlCts == null) return;
         try { _kirlCts.Cancel(); } catch { }
         _kirlCts.Dispose();
@@ -48,6 +57,14 @@ internal sealed partial class NarrowRiftUI
 
     private void PollKirlirgerTask()
     {
+        var partial = Interlocked.Exchange(ref _kirlPendingSnapshot, null);
+        if (partial != null)
+        {
+            _kirlSnapshot = partial;
+            _kirlError = "";
+            SyncAfkOrderForHunt(KirlirgerHuntKey);
+        }
+
         if (_kirlTask is not { IsCompleted: true } task) return;
         _kirlTask = null;
         try

@@ -69,11 +69,16 @@ public sealed record NarrowRiftBucketSnapshot(
     int TotalOpen,
     int TotalWorlds,
     string? WarningNote = null,
-    string? SourceSummary = null);
+    string? SourceSummary = null,
+    IReadOnlyList<RiftBucketWorldStatus>? PendingPointWorlds = null,
+    bool PointsLoading = false)
+{
+    public IReadOnlyList<RiftBucketWorldStatus> PendingPointList => PendingPointWorlds ?? Array.Empty<RiftBucketWorldStatus>();
+}
 
 /// <summary>
 /// Bear-first, Nest-fallback client for Ultima Thule S-rank (Narrow-rift / 狭缝).
-/// Shares the 5-minute BucketFeedCache across all Point Center tabs with polite rate-limit
+/// Shares the 15-minute BucketFeedCache across all Point Center tabs with polite rate-limit
 /// protection for both upstream services.
 /// </summary>
 public sealed class NarrowRiftBucketClient : IDisposable
@@ -116,7 +121,11 @@ public sealed class NarrowRiftBucketClient : IDisposable
     public int GetRefreshCooldownSeconds() => _direct.GetRiftRefreshCooldownSeconds();
 
     public Task<NarrowRiftBucketSnapshot> FetchAsync(string dcFilter, bool forceRefresh, CancellationToken token) =>
-        _direct.FetchNarrowRiftAsync(dcFilter, forceRefresh, token);
+        _direct.FetchNarrowRiftAsync(dcFilter, forceRefresh, token, onProgress: null);
+
+    public Task<NarrowRiftBucketSnapshot> FetchProgressiveAsync(
+        string dcFilter, bool forceRefresh, Action<NarrowRiftBucketSnapshot> onProgress, CancellationToken token) =>
+        _direct.FetchNarrowRiftAsync(dcFilter, forceRefresh, token, onProgress);
 
     public void Dispose()
     {

@@ -12,9 +12,9 @@ public sealed record DRCoveragePlan(int Anchor, Vector3 Destination, PatrolCover
 // observation-point/cost-per-covered-spawn approach. The input is its pinned 3D data.
 public static class DRCoveragePlanner
 {
-    public const float DetectionRadius = 400, PlanningRadius = 300, ArrivalRadius = 20;
-    // Official AutoMarksFinder scanner, pinned at 29225845 (2026-11-16).
-    public const int ObservationMs = 250;
+    // Tightened from upstream 400/300/250ms to match real CN client load range on wide maps (e.g. Shaaloani).
+    public const float DetectionRadius = 200, PlanningRadius = 150, ArrivalRadius = 20;
+    public const int ObservationMs = 800;
 
     public static float DistanceSquared(Vector3 a, Vector3 b) =>
         Vector2.DistanceSquared(new(a.X, a.Z), new(b.X, b.Z));

@@ -23,6 +23,7 @@ internal static class HuntQuickBarUI
 
     private static readonly Vector4 AAccent = new(0.24f, 0.56f, 0.96f, 1.0f);
     private static readonly Vector4 SAccent = new(0.58f, 0.36f, 0.88f, 1.0f);
+    private static readonly Vector4 CancelAccent = new(0.84f, 0.28f, 0.28f, 1.0f);
     private static bool _resetASize;
     private static bool _resetSSize;
 
@@ -33,6 +34,7 @@ internal static class HuntQuickBarUI
         Action saveConfig,
         HuntTrainMob? current,
         HuntTrainMob? next,
+        HuntTrainMob? transferTarget,
         int livingIndex,
         int totalLiving,
         double? currentHpPercent,
@@ -55,6 +57,7 @@ internal static class HuntQuickBarUI
     {
         if (!settings.ShowQuickBar) return;
         var scale = ImGuiHelpers.GlobalScale;
+        EnsureDefaultMacrosSeeded(settings, macroLibrary, isS: false, scale, saveConfig);
         var opacity = Math.Clamp(windowBgOpacity, 0.15f, 1.0f);
         using var surface = TrainTheme.NativeSurface(scale);
         using var polish = TrainTheme.Polish(scale);
@@ -64,8 +67,7 @@ internal static class HuntQuickBarUI
                     ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoDocking;
         if (settings.QuickBarPos.X >= 0 && settings.QuickBarPos.Y >= 0)
             ImGui.SetNextWindowPos(settings.QuickBarPos, ImGuiCond.FirstUseEver);
-        var defaultSize = new Vector2(settings.EnableTrafficMacro ? 840f : 760f,
-            settings.QuickBarMacroIds.Count > 0 ? 116f : 76f) * scale;
+        var defaultSize = new Vector2(settings.EnableTrafficMacro ? 840f : 760f, 116f) * scale;
         var initSize = settings.QuickBarSize.X >= 100f && settings.QuickBarSize.Y >= 40f ? settings.QuickBarSize : defaultSize;
         if (_resetASize)
         {
@@ -109,13 +111,18 @@ internal static class HuntQuickBarUI
                 + 5f * scale + MeasureBtn("下一站", mainH, scale, extraPad: 6f)
                 + (settings.EnableTrafficMacro ? 5f * scale + MeasureBtn("堵车", mainH, scale, extraPad: 5f) : 0f);
             var toolsW = MeasureBtn("转站", smallH, scale)
-                + 4f * scale + MeasureBtn("车序", smallH, scale)
-                + (macroBusy ? 4f * scale + MeasureBtn("取消宏", smallH, scale) : 0f);
+                + 4f * scale + MeasureBtn("车序", smallH, scale);
             var rightBlockW = primaryW + 14f * scale + toolsW + 10f * scale + utilIconsW;
             var wide = availW >= badgeW + 250f * scale + rightBlockW;
 
             var topY = ImGui.GetCursorPosY();
-            if (BigBadgeButton("A车", "发坐标", AAccent, current != null && !macroBusy,
+            if (macroBusy)
+            {
+                if (BigBadgeButton("取消", "发送中", CancelAccent, true,
+                    "宏正在发送中，点击取消剩余待发送宏", new Vector2(badgeW, badgeH), scale, "QBBadgeA"))
+                    onCancelMacro();
+            }
+            else if (BigBadgeButton("A车", "发坐标", AAccent, current != null,
                 "点击再发一次当前 A 怪坐标宏", new Vector2(badgeW, badgeH), scale, "QBBadgeA"))
                 onResendCoord();
 
@@ -210,17 +217,14 @@ internal static class HuntQuickBarUI
                 ImGui.BeginGroup();
                 DrawGroupCaption("工具", toolsW, mutedCol, scale);
                 ImGui.SetCursorPosY(ImGui.GetCursorPosY() + (mainH - smallH) * 0.5f);
-                if (ActionBtn(FontAwesomeIcon.Route, "转站", "QBATransfer", current != null && !macroBusy, "发送转站宏", QuickBtnTone.Neutral, smallH, scale))
+                var transferTip = transferTarget != null
+                    ? $"发送转站宏 → {transferTarget.WorldName} · {transferTarget.Name}"
+                    : "暂无下一个有存活 A 怪的服务器";
+                if (ActionBtn(FontAwesomeIcon.Route, "转站", "QBATransfer", transferTarget != null && !macroBusy, transferTip, QuickBtnTone.Neutral, smallH, scale))
                     onTransfer();
                 ImGui.SameLine(0, 4f * scale);
                 if (ActionBtn(FontAwesomeIcon.Copy, "车序", "QBACopy", canCopyRoute, "复制当前 A 车存活车序分享码", QuickBtnTone.Neutral, smallH, scale))
                     onCopyRoute();
-                if (macroBusy)
-                {
-                    ImGui.SameLine(0, 4f * scale);
-                    if (ActionBtn(FontAwesomeIcon.Stop, "取消宏", "QBACancel", true, "取消剩余待发送宏", QuickBtnTone.Danger, smallH, scale))
-                        onCancelMacro();
-                }
                 ImGui.EndGroup();
             }
 
@@ -292,6 +296,7 @@ internal static class HuntQuickBarUI
     {
         if (!settings.ShowQuickBar) return;
         var scale = ImGuiHelpers.GlobalScale;
+        EnsureDefaultMacrosSeeded(settings, macroLibrary, isS: true, scale, saveConfig);
         var opacity = Math.Clamp(windowBgOpacity, 0.15f, 1.0f);
         using var surface = TrainTheme.NativeSurface(scale);
         using var polish = TrainTheme.Polish(scale);
@@ -301,7 +306,7 @@ internal static class HuntQuickBarUI
                     ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoDocking;
         if (settings.QuickBarPos.X >= 0 && settings.QuickBarPos.Y >= 0)
             ImGui.SetNextWindowPos(settings.QuickBarPos, ImGuiCond.FirstUseEver);
-        var defaultSize = new Vector2(940f, settings.QuickBarMacroIds.Count > 0 ? 116f : 76f) * scale;
+        var defaultSize = new Vector2(940f, 116f) * scale;
         var initSize = settings.QuickBarSize.X >= 100f && settings.QuickBarSize.Y >= 40f ? settings.QuickBarSize : defaultSize;
         if (_resetSSize)
         {
@@ -341,13 +346,18 @@ internal static class HuntQuickBarUI
             var toolsW = (canThank ? MeasureBtn("感谢", smallH, scale) + 4f * scale : 0f)
                 + MeasureBtn("车序", smallH, scale)
                 + 4f * scale + MeasureBtn("分流", smallH, scale)
-                + (hasQueue ? 4f * scale + MeasureBtn(queueEst.ChipText, smallH, scale) : 0f)
-                + (macroBusy ? 4f * scale + MeasureBtn("取消宏", smallH, scale) : 0f);
+                + (hasQueue ? 4f * scale + MeasureBtn(queueEst.ChipText, smallH, scale) : 0f);
             var rightBlockW = primaryW + 14f * scale + toolsW + 10f * scale + utilIconsW;
             var wide = availW >= badgeW + 270f * scale + rightBlockW;
 
             var topY = ImGui.GetCursorPosY();
-            if (BigBadgeButton("S车", "发坐标", SAccent, current != null && !macroBusy,
+            if (macroBusy)
+            {
+                if (BigBadgeButton("取消", "发送中", CancelAccent, true,
+                    "宏正在发送中，点击取消剩余待发送宏", new Vector2(badgeW, badgeH), scale, "QBBadgeS"))
+                    onCancelMacro();
+            }
+            else if (BigBadgeButton("S车", "发坐标", SAccent, current != null,
                 "点击发送当前站坐标宏", new Vector2(badgeW, badgeH), scale, "QBBadgeS"))
                 onCurrentCoords();
 
@@ -457,12 +467,6 @@ internal static class HuntQuickBarUI
                     if (ActionBtn(FontAwesomeIcon.Users, queueEst.ChipText, "QBSQueue", !macroBusy,
                         "左键发送排队宏（超过50人喊话显示50以上）", QuickBtnTone.Warning, smallH, scale))
                         onQueueShout();
-                }
-                if (macroBusy)
-                {
-                    ImGui.SameLine(0, 4f * scale);
-                    if (ActionBtn(FontAwesomeIcon.Stop, "取消宏", "QBSCancel", true, "取消剩余待发送宏", QuickBtnTone.Danger, smallH, scale))
-                        onCancelMacro();
                 }
                 ImGui.EndGroup();
             }
@@ -719,6 +723,72 @@ internal static class HuntQuickBarUI
         return clicked;
     }
 
+    internal static List<string> PickDefaultMacroIds(HuntMacroLibrary library, bool isS, int maxCount = 2)
+    {
+        var picked = new List<string>(maxCount);
+        void TryAdd(string? id)
+        {
+            if (picked.Count >= maxCount || string.IsNullOrEmpty(id) || picked.Contains(id)) return;
+            if (id == HuntPointMacroSettings.DefaultTransferMacroId) return;
+            var entry = library.Find(id);
+            if (entry == null || entry.BuiltIn || string.IsNullOrWhiteSpace(entry.Text)) return;
+            picked.Add(id);
+        }
+
+        if (!isS)
+        {
+            // Prefer A-train staples when present in the user's configured macro library.
+            TryAdd(HuntPointMacroSettings.DefaultStartMacroId);
+            TryAdd(HuntPointMacroSettings.DefaultSlowMacroId);
+        }
+
+        // Next prefer the user's own pinned collection order.
+        foreach (var id in library.Collection)
+        {
+            if (isS && id is HuntPointMacroSettings.DefaultStartMacroId or HuntPointMacroSettings.DefaultSlowMacroId) continue;
+            TryAdd(id);
+        }
+        // Finally fall back to any remaining custom entries so there are 1-2 examples whenever available.
+        foreach (var entry in library.Entries)
+        {
+            if (entry.BuiltIn) continue;
+            if (isS && entry.Id is HuntPointMacroSettings.DefaultStartMacroId or HuntPointMacroSettings.DefaultSlowMacroId) continue;
+            TryAdd(entry.Id);
+        }
+        if (isS && picked.Count == 0)
+        {
+            foreach (var id in library.Collection) TryAdd(id);
+            foreach (var entry in library.Entries)
+                if (!entry.BuiltIn) TryAdd(entry.Id);
+        }
+        return picked;
+    }
+
+    private static void EnsureDefaultMacrosSeeded(HuntTrainSettings settings, HuntMacroLibrary? library, bool isS, float scale, Action saveConfig)
+    {
+        if (settings.QuickBarMacrosSeeded || library == null) return;
+        settings.QuickBarMacroIds ??= new();
+        if (settings.QuickBarMacroIds.Count > 0)
+        {
+            settings.QuickBarMacrosSeeded = true;
+            saveConfig();
+            return;
+        }
+        var defaults = PickDefaultMacroIds(library, isS, 2);
+        settings.QuickBarMacrosSeeded = true;
+        if (defaults.Count > 0)
+        {
+            settings.QuickBarMacroIds.AddRange(defaults);
+            if (settings.QuickBarSize.Y > 0 && settings.QuickBarSize.Y < 108f * scale)
+            {
+                settings.QuickBarSize = Vector2.Zero;
+                if (isS) _resetSSize = true;
+                else _resetASize = true;
+            }
+        }
+        saveConfig();
+    }
+
     private static bool DrawMacroDock(
         HuntTrainSettings settings,
         Action saveConfig,
@@ -733,7 +803,6 @@ internal static class HuntQuickBarUI
         settings.QuickBarMacroIds ??= new();
         var dragging = HuntQuickBarDrag.Active;
         var hasIds = settings.QuickBarMacroIds.Count > 0;
-        if (!hasIds && !dragging) return false;
         var hoveredChip = false;
 
         var draw = ImGui.GetWindowDrawList();
@@ -782,7 +851,33 @@ internal static class HuntQuickBarUI
             }
         }
 
-        if (dragging && HuntQuickBarDrag.MacroId is { } dragId)
+        if (!dragging)
+        {
+            var hintText = hasIds ? "＋ 从「功能」拖宏拼接" : "可从「功能」拖拽自定义宏到此处拼接";
+            var hintSize = ImGui.CalcTextSize(hintText);
+            var hintCol = new Vector4(0.64f, 0.72f, 0.84f, hasIds ? 0.58f : 0.72f);
+            var drewHint = false;
+            if (hasIds)
+            {
+                var curRight = ImGui.GetItemRectMax().X;
+                if (curRight + 8f * scale + hintSize.X <= dockRight)
+                {
+                    ImGui.SameLine(0, 8f * scale);
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextColored(hintCol, hintText);
+                    drewHint = true;
+                }
+            }
+            else
+            {
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextColored(hintCol, hintText);
+                drewHint = true;
+            }
+            if (drewHint && ImGui.IsItemHovered())
+                ImGui.SetTooltip("打开「功能」窗口，把任意自定义宏拖拽到悬浮窗即可拼接；\n右键已有宏芯片可调整顺序或移出。");
+        }
+        else if (HuntQuickBarDrag.MacroId is { } dragId)
         {
             var label = $"+ 松开添加「{HuntQuickBarDrag.MacroName}」";
             var ts = ImGui.CalcTextSize(label);

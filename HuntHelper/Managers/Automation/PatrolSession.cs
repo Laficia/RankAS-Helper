@@ -30,6 +30,9 @@ public sealed class PatrolSession
     private uint _sonarWorld;
     private List<PatrolRoute> _routes = new();
     private readonly Dictionary<uint, PatrolRecordedTarget[]> _recordedPlan = new();
+    private readonly Dictionary<uint, PatrolRoute> _fillRoutesByTerritory = new();
+    private bool _inRecordedFill;
+    private int _recordedFillBaseCount;
     private List<List<PatrolRecordedTarget>> _patrolTargetsByRoute = new();
     private PatrolOptions _options = new();
     private readonly HashSet<uint> _foundA = new(), _foundB = new();
@@ -68,10 +71,8 @@ public sealed class PatrolSession
         {
             var wasActive = Active;
             _state = value;
-            // A verification run must never open or close the user's recorder.
             if (wasActive == Active) return;
-            if (RouteMode == PatrolRouteMode.RecordedPatrol) _host.SuppressRecordingForVerification(Active);
-            else _host.SetPatrolRecording(Active);
+            _host.SetPatrolRecording(Active);
         }
     }
     public string Message { get; private set; } = "未开始找怪";
@@ -89,6 +90,7 @@ public sealed class PatrolSession
     public int PatrolChecked { get; private set; }
     public int PatrolAlive { get; private set; }
     public int PatrolMarkedDead { get; private set; }
+    public int PatrolFilled { get; private set; }
     public float ObservedARange { get; private set; }
     public float ApproachRadius => _options.RouteMode == PatrolRouteMode.DRCoverage ? DRCoveragePlanner.PlanningRadius : _options.AdaptiveDetection && !_forceClose
         ? Math.Max(_options.Radius, Math.Min(150, ObservedARange * .7f - 10)) : _options.Radius;
@@ -118,8 +120,10 @@ public sealed class PatrolSession
     // Background scans also see hunts on maps passed through on the way to the target.
     internal bool AcceptsRecording(uint worldId, uint territoryId, bool isA)
     {
-        if (!Active || RouteMode == PatrolRouteMode.RecordedPatrol || State == PatrolState.ChangingWorld ||
+        if (!Active || State == PatrolState.ChangingWorld ||
             worldId == 0 || worldId != (TargetWorld?.WorldID ?? _world)) return false;
+        if (RouteMode == PatrolRouteMode.RecordedPatrol)
+            return isA && _routes.Any(r => r.TerritoryId == territoryId);
         if (isA) return worldId == _sonarWorld && _sonarRoutes.Any(r => r.TerritoryId == territoryId);
         return _options.RankB && _allRoutes.Any(r => r.TerritoryId == territoryId && r.Points.Any(p => p.ForB));
     }
@@ -187,7 +191,7 @@ public sealed class PatrolSession
         { Message = "请等待角色就绪、脱战并停止已有移动"; return false; }
 
         if (options.RouteMode == PatrolRouteMode.RecordedPatrol)
-            return StartRecordedPatrol(options, worlds, context, now);
+            return StartRecordedPatrol(options, worlds, context, routes, now);
 
         var copy = routes.Where(r => r.Points.Any(p => options.RankA && p.ForA || options.RankB && p.ForB)).ToList();
         if (copy.Count == 0 || !PatrolRouteRules.Valid(copy) || (!options.RankA && !options.RankB))
@@ -235,7 +239,7 @@ public sealed class PatrolSession
         return true;
     }
 
-    private bool StartRecordedPatrol(PatrolOptions options, List<HuntTrainWorld> worlds, PatrolContext context, long now)
+    private bool StartRecordedPatrol(PatrolOptions options, List<HuntTrainWorld> worlds, PatrolContext context, IEnumerable<PatrolRoute> fillRoutes, long now)
     {
         var total = _recordedPlan.Values.Sum(targets => targets.Length);
         if (total == 0)
@@ -261,6 +265,26 @@ public sealed class PatrolSession
             Radius = RecordedPatrolArrivalHorizontal,
             WaitMs = Math.Clamp(options.WaitMs, 3000, 30000),
         };
+        _fillRoutesByTerritory.Clear();
+        if (fillRoutes != null)
+        {
+            foreach (var r in fillRoutes)
+            {
+                if (r == null || r.TerritoryId == 0 || r.Points.Count == 0 || !r.Points.Any(p => p.ForA)) continue;
+                if (!_fillRoutesByTerritory.ContainsKey(r.TerritoryId))
+                {
+                    _fillRoutesByTerritory[r.TerritoryId] = new PatrolRoute
+                    {
+                        TerritoryId = r.TerritoryId,
+                        MapId = r.MapId,
+                        Name = r.Name,
+                        Expansion = r.Expansion,
+                        MapScale = r.MapScale,
+                        Points = r.Points.Where(p => p.ForA).ToList(),
+                    };
+                }
+            }
+        }
         _allRoutes = new();
         _sonarRoutes = Array.Empty<PatrolRoute>();
         _sonarWorld = 0;
@@ -270,7 +294,8 @@ public sealed class PatrolSession
         _worlds = worlds; _worldIndex = 0; _ownsWorldTravel = false; _worldTravelBusySeen = false;
         _worldReviewed = false; _completedTerritoriesThisWorld.Clear();
         _resumeCoverage = false; _resumeState = PatrolState.Stopped;
-        PatrolTotal = total; PatrolChecked = 0; PatrolAlive = 0; PatrolMarkedDead = 0;
+        _inRecordedFill = false; _recordedFillBaseCount = 0;
+        PatrolTotal = total; PatrolChecked = 0; PatrolAlive = 0; PatrolMarkedDead = 0; PatrolFilled = 0;
         ResetMap();
         if (worlds.Count == 0)
         {
@@ -288,6 +313,8 @@ public sealed class PatrolSession
         if (RouteMode == PatrolRouteMode.RecordedPatrol && reason == "已停止找怪") reason = "已停止巡逻";
         State = PatrolState.Stopped;
         _coverage?.Stop(); _coverage = null;
+        _inRecordedFill = false; _recordedFillBaseCount = 0;
+        if (_options.RouteMode == PatrolRouteMode.RecordedPatrol) ReleaseCoverageRange();
         if (_ownsNavigation) _host.StopNavigation();
         if (_ownsWorldTravel)
         {
@@ -398,7 +425,7 @@ public sealed class PatrolSession
         }
 
         var route = CurrentRoute!;
-        if (State == PatrolState.Moving && _options.RouteMode != PatrolRouteMode.DRCoverage && _host.NavigationInterrupted)
+        if (State == PatrolState.Moving && _options.RouteMode != PatrolRouteMode.DRCoverage && _coverage == null && _host.NavigationInterrupted)
         { Stop("vnavmesh 已中止移动，找怪已停止"); return; }
         if (_coverage != null)
         {
@@ -406,16 +433,37 @@ public sealed class PatrolSession
             { Stop("地图或分线改变，已停止当前覆盖扫描"); return; }
             if (c.Ready && c.World != 0)
             {
-                if (_options.UseRecordedHunts) Remember(_host.RecordedDetections(_world, route, c.Instance, true, false), c, false);
-                if (Enough(route)) { NextMap(now, $"{route.Name} 已收录齐 A 怪，跳过重复巡点", mapCompleted: true); return; }
+                if (_options.UseRecordedHunts || _inRecordedFill)
+                    Remember(_host.RecordedDetections(_world, route, c.Instance, true, false), c, false);
+                if (Enough(route))
+                {
+                    if (_inRecordedFill) FinishRecordedFill(route, c, now, $"{route.Name} A 怪已补全");
+                    else NextMap(now, $"{route.Name} 已收录齐 A 怪，跳过重复巡点", mapCompleted: true);
+                    return;
+                }
                 Remember(_host.Scan(true, false), c, true);
-                if (Enough(route)) { NextMap(now, $"{route.Name} 已探测齐全，转往下一地图", mapCompleted: true); return; }
+                if (Enough(route))
+                {
+                    if (_inRecordedFill) FinishRecordedFill(route, c, now, $"{route.Name} 已补全缺失 A 怪，转往下一地图");
+                    else NextMap(now, $"{route.Name} 已探测齐全，转往下一地图", mapCompleted: true);
+                    return;
+                }
             }
             _coverage.Tick(c with { Ready = c.Ready && c.World != 0 }, now);
-            Message = _coverage.Message; PointIndex = _coverage.Anchor;
+            Message = _inRecordedFill ? $"补全 {route.Name}：{_coverage.Message}" : _coverage.Message;
+            PointIndex = _coverage.Anchor;
             _deadline = now + 180001;
-            if (_coverage.Failed) { Stop(Message); return; }
-            if (_coverage.Finished) NextMap(now, "DR 预设点覆盖完成，结果已按实际所在服务器保存", mapCompleted: Enough(route));
+            if (_coverage.Failed)
+            {
+                if (_inRecordedFill) FinishRecordedFill(route, c, now, $"{route.Name} 补全跳过：{_coverage.Message}");
+                else Stop(Message);
+                return;
+            }
+            if (_coverage.Finished)
+            {
+                if (_inRecordedFill) FinishRecordedFill(route, c, now, $"{route.Name} 巡逻与补全完成");
+                else NextMap(now, "DR 预设点覆盖完成，结果已按实际所在服务器保存", mapCompleted: Enough(route));
+            }
             else State = _coverage.State;
             return;
         }
@@ -849,7 +897,11 @@ public sealed class PatrolSession
 
     private void AdvanceAfterRecordedPoint(PatrolRoute route, long now, string? reason)
     {
-        if (_visited.Count >= route.Points.Count) NextMap(now, reason);
+        if (_visited.Count >= route.Points.Count)
+        {
+            if (TryBeginRecordedFill(route, _host.Context, now)) return;
+            NextMap(now, reason);
+        }
         else
         {
             ChoosePoint(route);
@@ -857,6 +909,47 @@ public sealed class PatrolSession
             _deadline = now + 120000;
             if (!string.IsNullOrEmpty(reason)) Message = reason;
         }
+    }
+
+    private bool TryBeginRecordedFill(PatrolRoute route, PatrolContext c, long now)
+    {
+        if (!c.LoggedIn || !c.Ready || c.World != _world || c.Territory != route.TerritoryId || c.Map != route.MapId)
+            return false;
+        var recorded = _host.RecordedDetections(_world, route, c.Instance, true, false);
+        var expected = route.Expansion == 0 ? 1 : 2;
+        var have = recorded.Where(d => d.IsA && d.Id != 0).Select(d => d.Id).Distinct().Count();
+        if (have >= expected) return false;
+        if (!_fillRoutesByTerritory.TryGetValue(route.TerritoryId, out var fillRoute) || fillRoute.Points.Count == 0)
+            return false;
+        if (!fillRoute.Points.All(p => p.Position.HasValue && Utilities.NavigationRules.IsFinite(p.Position.Value)))
+            return false;
+        if (!_ownsCoverageRange)
+        {
+            if (!_host.BeginCoverage(out _)) return false;
+            _ownsCoverageRange = true;
+        }
+
+        _foundA.Clear(); _detections.Clear();
+        Remember(recorded, c, false);
+        _inRecordedFill = true;
+        _recordedFillBaseCount = have;
+        _instance = c.Instance;
+        _coverage = new(_host, fillRoute, _options, c, now);
+        State = _coverage.State;
+        _deadline = now + 180001;
+        Message = $"补全 {route.Name}：目录已有 {have}/{expected} 只 A 怪，补扫剩余点位";
+        return true;
+    }
+
+    private void FinishRecordedFill(PatrolRoute route, PatrolContext c, long now, string reason)
+    {
+        var recorded = _host.RecordedDetections(_world, route, c.Instance, true, false);
+        var after = recorded.Where(d => d.IsA && d.Id != 0).Select(d => d.Id).Distinct().Count();
+        if (after > _recordedFillBaseCount)
+            PatrolFilled += after - _recordedFillBaseCount;
+        _inRecordedFill = false;
+        _recordedFillBaseCount = 0;
+        NextMap(now, reason);
     }
 
     private void BeginRecordedPatrolScan(PatrolRoute route, PatrolRecordedTarget target, long now)
@@ -1078,6 +1171,7 @@ public sealed class PatrolSession
         if (mapCompleted && CurrentRoute is { } doneRoute)
             _completedTerritoriesThisWorld.Add(doneRoute.TerritoryId);
         _coverage?.Stop(); _coverage = null;
+        _inRecordedFill = false; _recordedFillBaseCount = 0;
         if (_ownsNavigation) _host.StopNavigation();
         _ownsNavigation = false; _route++; PointIndex = 0; ResetMap();
 
@@ -1126,6 +1220,7 @@ public sealed class PatrolSession
         State = PatrolState.Completed;
         Message = _options.RouteMode == PatrolRouteMode.RecordedPatrol
             ? $"巡逻完成：已核对 {PatrolChecked}/{PatrolTotal}，存活 {PatrolAlive}，标死 {PatrolMarkedDead}" +
+                (PatrolFilled > 0 ? $"，补全 {PatrolFilled}" : "") +
                 (PatrolChecked < PatrolTotal ? $"，跳过 {PatrolTotal - PatrolChecked}" : "")
             : reason ?? "所选地图巡点完成，结果已按实际所在服务器保存";
         ReleaseCoverageRange();

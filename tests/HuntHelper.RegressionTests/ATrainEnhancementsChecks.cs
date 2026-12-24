@@ -16,6 +16,8 @@ internal static class ATrainEnhancementsChecks
         ("Crystal offset stays beside aetheryte, clamps to map bounds, and new transfer/80% defaults never overwrite existing user macros", CrystalOffsetAndMacroDefaults),
         ("A all-world filter matches 7A, 6A, 5A, 4A, 65A and Other and feeds native menu items", AAllFilterMatchesAndMenu),
         ("A route optimizer orders same-zone mobs by crystal-aware shortest path, sorts instances ascending, locks on manual reorder and unlocks when emptied", ARouteOptimizationAndManualLock),
+        ("Transfer macro target always resolves to the first living A-rank in the next world with version preference and wrap-around", TransferMacroTargetChecks),
+        ("Auto teleport on zone clear defaults off, skips when same-zone mob remains, works standalone, and waits for kill follow-up macro", AutoTeleportOnZoneClearChecks),
     ];
 
     private static void Check(bool condition, string? message = null)
@@ -136,20 +138,27 @@ internal static class ATrainEnhancementsChecks
         b3.Tick(2000, force: true);
         Check(sentNext_3.SequenceEqual([2002u]) && mapSwitched_3.Count == 0, "m1 30% sends m2 without switching map yet");
 
-        // Busy during kill tick: m1 is marked dead immediately, map switches to m2 immediately, and m2 follow-up waits until unbusy.
+        // Busy during kill tick: m1 is marked dead immediately, map switches to m2 immediately,
+        // and m2 follow-up sends immediately once reward notification arrives (and unbusy).
         busy3 = true;
         live3[1] = new(2001, 0, true);
         b3.Tick(3000, force: true);
-        Check(m1.Dead && sentNext_3.SequenceEqual([2002u]) && mapSwitched_3.SequenceEqual([2002u]),
-            "m1 kill marks dead and switches map to m2 immediately while macro follow-up waits for unbusy");
+        Check(m1.Dead && b3.HasPendingKillReward && sentNext_3.SequenceEqual([2002u]) && mapSwitched_3.SequenceEqual([2002u]),
+            "m1 kill marks dead and switches map to m2 immediately while macro follow-up awaits reward");
+        Check(ATrainAutoBroadcaster.IsHuntRewardMessage("获得了40点魔物狩猎的战利品。") &&
+              ATrainAutoBroadcaster.IsHuntRewardMessage("获得了30点美学神典石。") &&
+              ATrainAutoBroadcaster.IsHuntRewardMessage("获得了100点兵团徽章。") &&
+              ATrainAutoBroadcaster.IsHuntRewardMessage("获得了100点同盟徽章。") &&
+              !ATrainAutoBroadcaster.IsHuntRewardMessage("你好"), "reward message matcher");
+        b3.NotifyKillReward(3600);
         busy3 = false;
-        b3.Tick(4000, force: true);
+        b3.Tick(3600);
         Check(sentNext_3.SequenceEqual([2002u, 2002u]) && mapSwitched_3.SequenceEqual([2002u]),
-            "kill follow-up re-sends m2 (NOT m3) without switching map twice");
+            "kill follow-up re-sends m2 (NOT m3) immediately after reward without waiting 250ms poll");
         b3.Tick(5000, force: true);
         Check(sentNext_3.SequenceEqual([2002u, 2002u]) && mapSwitched_3.SequenceEqual([2002u]), "kill follow-up does not repeat");
 
-        // HuntDeathMonitor pre-marking m2 dead before broadcaster sees live death still re-sends m3 and switches map once.
+        // HuntDeathMonitor pre-marking m2 dead before broadcaster sees live death still re-sends m3 via fallback delay when no reward line arrives.
         live3.Clear();
         live3.Add(new(2002, 70.0, false));
         b3.Tick(6000, force: true);
@@ -159,13 +168,102 @@ internal static class ATrainEnhancementsChecks
         m2.Dead = true; // simulate HuntDeathMonitor setting Dead slightly before broadcaster tick
         live3[0] = new(2002, 0, true);
         b3.Tick(8000, force: true);
+        Check(sentNext_3.SequenceEqual([2002u, 2002u, 2003u]) && mapSwitched_3.SequenceEqual([2002u, 2003u]),
+            "pre-marked death switches map immediately and waits for reward/fallback");
+        b3.Tick(8000 + ATrainAutoBroadcaster.KillFallbackDelayMs - 1, force: true);
+        Check(sentNext_3.SequenceEqual([2002u, 2002u, 2003u]), "fallback delay has not elapsed yet");
+        b3.Tick(8000 + ATrainAutoBroadcaster.KillFallbackDelayMs, force: true);
         Check(sentNext_3.SequenceEqual([2002u, 2002u, 2003u, 2003u]) && mapSwitched_3.SequenceEqual([2002u, 2003u]),
-            "pre-marked death still re-sends m3 and switches map once");
+            "pre-marked death re-sends m3 after fallback delay when no reward seen");
 
         // Last living mob killed sends nothing extra and does not switch map.
         live3[0] = new(2003, 0, true);
-        b3.Tick(9000, force: true);
+        b3.Tick(12000, force: true);
         Check(m3.Dead && sentNext_3.Count == 4 && mapSwitched_3.Count == 2, "last living mob killed emits no extra next-station or map switch");
+    }
+
+    private static void AutoTeleportOnZoneClearChecks()
+    {
+        var cfg = new Configuration();
+        Check(!cfg.ATrainAutoTeleportOnZoneClear, "auto teleport on zone clear defaults off");
+        cfg.ATrainAutoTeleportOnZoneClear = true;
+        var reloaded = JsonConvert.DeserializeObject<Configuration>(JsonConvert.SerializeObject(cfg))!;
+        Check(reloaded.ATrainAutoTeleportOnZoneClear, "auto teleport on zone clear persists");
+
+        // 1. Standalone mode (auto-broadcast OFF, auto-teleport ON): zero shouts, skips first mob of 2, teleports after second mob.
+        var m1 = AMob(5001, 1187, 0, new(10, 10));
+        var m2 = AMob(5002, 1187, 0, new(14, 14));
+        var m3 = AMob(5003, 1188, 0, new(20, 20));
+        var q = new List<HuntTrainMob> { m1, m2, m3 };
+        var live = new List<LiveAMobState> { new(5001, 100, false), new(5002, 100, false) };
+        var shouts = 0;
+        var teleports = new List<uint>();
+        var b1 = new ATrainAutoBroadcaster(
+            () => false, () => false, () => true,
+            () => (101, 1187, 0), () => q, () => live, () => 0u,
+            (_, _, _) => shouts++, _ => shouts++,
+            dead => dead.Dead = true,
+            null,
+            () => true,
+            next => teleports.Add(next.MobID));
+
+        live[0] = new(5001, 0, true);
+        b1.Tick(1000, force: true);
+        Check(m1.Dead && shouts == 0 && teleports.Count == 0, "killing first mob of a 2-mob zone must not teleport");
+
+        live[1] = new(5002, 0, true);
+        b1.Tick(2000, force: true);
+        Check(m2.Dead && shouts == 0 && teleports.SequenceEqual([5003u]), "clearing the zone teleports immediately to next map in standalone mode");
+
+        // Last living mob on the server does not trigger teleport.
+        var curTerr = 1188u;
+        var liveLast = new List<LiveAMobState> { new(5003, 0, true) };
+        var lastTeleports = new List<uint>();
+        var bLast = new ATrainAutoBroadcaster(
+            () => false, () => false, () => true,
+            () => (101, curTerr, 0), () => q, () => liveLast, () => 0u,
+            (_, _, _) => { }, _ => { },
+            dead => dead.Dead = true,
+            null,
+            () => true,
+            next => lastTeleports.Add(next.MobID));
+        bLast.Tick(3000, force: true);
+        Check(m3.Dead && lastTeleports.Count == 0, "killing last mob on the world must not teleport");
+
+        // 2. Combined mode (auto-broadcast ON + auto-teleport ON): waits for kill follow-up macro and busy flag to clear before teleporting.
+        var z1 = AMob(6001, 1187, 0, new(10, 10));
+        var z2 = AMob(6002, 1188, 0, new(20, 20));
+        var q2 = new List<HuntTrainMob> { z1, z2 };
+        var live2 = new List<LiveAMobState> { new(6001, 70, false) };
+        var events = new List<string>();
+        var busy = false;
+        var b2 = new ATrainAutoBroadcaster(
+            () => true, () => busy, () => true,
+            () => (101, 1187, 0), () => q2, () => live2, () => 0u,
+            (_, _, _) => events.Add("80"),
+            next => { events.Add($"next:{next.MobID}"); busy = true; },
+            dead => dead.Dead = true,
+            next => events.Add($"map:{next.MobID}"),
+            () => true,
+            next => events.Add($"tp:{next.MobID}"));
+
+        b2.Tick(1000, force: true);
+        Check(events.SequenceEqual(["80"]), "combined mode emits 80% call");
+        busy = false;
+        live2[0] = new(6001, 0, true);
+        b2.Tick(2000, force: true);
+        Check(z1.Dead && events.SequenceEqual(["80", "map:6002"]),
+            "combined mode holds teleport until kill follow-up macro fires");
+
+        b2.NotifyKillReward(2300);
+        b2.Tick(2300);
+        Check(events.SequenceEqual(["80", "map:6002", "next:6002"]),
+            "combined mode waits while macro sender is still busy after submitting follow-up");
+
+        busy = false;
+        b2.Tick(2550, force: true);
+        Check(events.SequenceEqual(["80", "map:6002", "next:6002", "tp:6002"]),
+            "combined mode fires teleport right after follow-up macro finishes");
     }
 
     private static void TrafficMacroAndQuickBarDefaults()
@@ -362,6 +460,39 @@ internal static class ATrainEnhancementsChecks
         {
             try { Directory.Delete(dir, true); } catch { }
         }
+    }
+
+    private static void TransferMacroTargetChecks()
+    {
+        var w1Dead = AMob(71, 1187, 1, new(10, 10), worldId: 101, worldName: "水晶塔", dead: true);
+        var w1Live = AMob(72, 1187, 1, new(12, 12), worldId: 101, worldName: "水晶塔", dead: false);
+        var w2AllDead = AMob(73, 1187, 1, new(14, 14), worldId: 102, worldName: "银泪湖", dead: true);
+        var w3SixA = AMob(61, 956, 1, new(15, 15), worldId: 103, worldName: "太阳海岸", dead: false);
+        var w3SevenA = AMob(74, 1187, 1, new(16, 16), worldId: 103, worldName: "太阳海岸", dead: false);
+        var w4SevenA = AMob(75, 1188, 1, new(17, 17), worldId: 104, worldName: "伊修加德", dead: false);
+        var ordered = new List<HuntTrainMob> { w1Dead, w1Live, w2AllDead, w3SixA, w3SevenA, w4SevenA };
+
+        static int? Ver(HuntTrainMob m) => (int)(m.MobID / 10);
+
+        // From w1 (viewing 7A): skips dead w2, picks w3's first living 7A (not w3's 6A).
+        var fromW1V7 = TrainVersionFilter.FindNextWorldFirstLiving(ordered, 101, m => Ver(m) == 7);
+        Check(fromW1V7 != null && fromW1V7.WorldID == 103 && fromW1V7.MobID == 74, "picks next world's first living 7A");
+
+        // From w1 (no version filter): skips dead w2, picks w3's first living mob regardless of version.
+        var fromW1Any = TrainVersionFilter.FindNextWorldFirstLiving(ordered, 101);
+        Check(fromW1Any != null && fromW1Any.WorldID == 103 && fromW1Any.MobID == 61, "picks next world's first living mob when unfiltered");
+
+        // From w4 (last world): wraps around to w1's first living 7A.
+        var fromW4Wrap = TrainVersionFilter.FindNextWorldFirstLiving(ordered, 104, m => Ver(m) == 7);
+        Check(fromW4Wrap != null && fromW4Wrap.WorldID == 101 && fromW4Wrap.MobID == 72, "wraps around to first living world");
+
+        // From w3 (viewing 6A): no other world has 6A, falls back to w4's first living A-rank.
+        var fallback = TrainVersionFilter.FindNextWorldFirstLiving(ordered, 103, m => Ver(m) == 6);
+        Check(fallback != null && fallback.WorldID == 104 && fallback.MobID == 75, "falls back to next living world when no world matches version");
+
+        // Single world only: returns null rather than selecting the current world.
+        Check(TrainVersionFilter.FindNextWorldFirstLiving([w1Dead, w1Live], 101, m => Ver(m) == 7) == null,
+            "returns null when no other world has living mobs");
     }
 
     private sealed class StubHost : Dalamud.Plugin.Services.IChatGui, Dalamud.Plugin.Services.IGameGui

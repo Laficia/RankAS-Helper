@@ -112,7 +112,7 @@ public sealed partial class HuntFinderUI
             ? "请选择录制版本和服务器"
             : $"仅录制 {selection.Worlds.Count} 个服务器的 {selection.Version}A · 不自动移动";
 
-    private const string QuickPatrolHelp = "巡查 A车各服未标死的记录，忽略下方筛选。\n到点等待后仍未发现的标记死亡，保留记录。";
+    private const string QuickPatrolHelp = "巡查 A车各服未标死的记录，忽略下方筛选。\n核对存活与死亡（标灰保留记录），并自动补全该地图缺失的 A 怪。";
     private bool QuickPatrolActive => _quickPatrol && _automation.Session.Active && _automation.Session.RouteMode == PatrolRouteMode.RecordedPatrol;
     private string FinderActionLabel => _options.RouteMode == PatrolRouteMode.RecordedPatrol
         ? (_automation.Session.Active && !QuickPatrolActive ? "停止巡逻" : "按筛选巡逻")
@@ -147,7 +147,8 @@ public sealed partial class HuntFinderUI
         if (_feedback.Length > 0) return _feedback;
         if (!session.Active) return session.Message;
         if (session.RouteMode == PatrolRouteMode.RecordedPatrol)
-            return $"已核对 {session.PatrolChecked}/{session.PatrolTotal} · 存活 {session.PatrolAlive} · 标死 {session.PatrolMarkedDead}　{session.Message}";
+            return $"已核对 {session.PatrolChecked}/{session.PatrolTotal} · 存活 {session.PatrolAlive} · 标死 {session.PatrolMarkedDead}" +
+                   (session.PatrolFilled > 0 ? $" · 补全 {session.PatrolFilled}" : "") + $"　{session.Message}";
         return session.Message + $" · 已发现 A {session.FoundA}" +
             (_options.RankB ? $" / B {session.FoundB}" : "") + (session.IsReviewPass ? " · 复核中" : "");
     }
@@ -156,8 +157,8 @@ public sealed partial class HuntFinderUI
     {
         if (_automation.CrystalTravelPending) { _feedback = _automation.CrystalTravelStatus; return; }
         var current = _automation.Context.Territory;
-        var routes = _options.RouteMode == PatrolRouteMode.RecordedPatrol
-            ? Enumerable.Empty<PatrolRoute>()
+        IEnumerable<PatrolRoute> routes = _options.RouteMode == PatrolRouteMode.RecordedPatrol
+            ? (_automation.GetMaps(PatrolRouteMode.DRCoverage) is { Count: > 0 } drMaps ? drMaps : _automation.GetMaps(PatrolRouteMode.Preset))
             : _automation.GetMaps(_options.RouteMode).Where(m => _selectedMaps.Contains(m.TerritoryId))
                 .OrderByDescending(m => m.TerritoryId == current)
                 .ThenBy(m => HuntFinderMapOrder.SortKey(m.Expansion, m.TerritoryId));

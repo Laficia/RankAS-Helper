@@ -65,7 +65,7 @@ namespace HuntHelper.Managers.Automation
         public sealed class TestSession
         {
             public bool Active, Paused, IsReviewPass;
-            public int PatrolChecked = 2, PatrolTotal = 3, PatrolAlive = 1, PatrolMarkedDead = 1, FoundA, FoundB;
+            public int PatrolChecked = 2, PatrolTotal = 3, PatrolAlive = 1, PatrolMarkedDead = 1, PatrolFilled, FoundA, FoundB;
             public PatrolRouteMode RouteMode;
             public string Message = "";
             public int Starts;

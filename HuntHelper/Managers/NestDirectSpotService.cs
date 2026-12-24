@@ -11,11 +11,11 @@ namespace HuntHelper.Managers;
 
 /// <summary>
 /// Bear-first, dual-source cross-checked S-rank timer and spawn-point engine.
-/// - Timers: 1 lightweight GET per mob from Nest (~13 KB for all 28 CN worlds, 5-min shared cache).
+/// - Timers: 1 lightweight GET per mob from Nest (~13 KB for all 28 CN worlds, 15-min shared cache).
 /// - Static spawn coordinates: 1 GET per zone from Nest (~4 KB, 6-hour static cache).
 /// - Spawn point exclusions:
-///     1. Bear Tracker (/public/huntmap) first, with strict polite limits: 5-min cache, max 2 concurrent,
-///        max 8 cold queries per fetch, and automatic circuit-breaker when RateLimit-Remaining &lt;= 6 or 429/503.
+///     1. Bear Tracker (/public/huntmap) first, with strict polite limits: 15-min cache, max 2 concurrent,
+///        paced 400ms gap, max 6 cold queries per fetch, and automatic circuit-breaker when RateLimit-Remaining &lt;= 6 or 429/503/network failure.
 ///     2. Nest local exclusion (full-cycle rank=B + adaptive early-stop rank=A + golden rule) is queried ONLY for
 ///        worlds not covered by Bear OR worlds where Bear still leaves &gt;= 2 candidate points. When both sources
 ///        return points, their intersection is used (falling back to Bear if completely disjoint), so single-point
@@ -28,9 +28,9 @@ public sealed class NestDirectSpotService : IDisposable
 
     private const double MatchRadius = 0.55;
     private const int HistoryPageLimit = 200;
-    private const int MaxRankAPagesPerDc = 6;
-    private const int MaxExtraRankBPagesPerDc = 2;
-    private const int MaxColdBearQueriesPerFetch = 8;
+    private const int MaxRankAPagesPerDc = 2;
+    private const int MaxExtraRankBPagesPerDc = 1;
+    private const int MaxColdBearQueriesPerFetch = 6;
 
     private static readonly TimeSpan ZoneStaticTtl = TimeSpan.FromHours(6);
 
@@ -110,7 +110,8 @@ public sealed class NestDirectSpotService : IDisposable
 
     private string MobTimersUrl(uint mobId) => $"{_baseUrl}/api/hunts/mobs/{mobId}/timers";
 
-    public async Task<NarrowRiftBucketSnapshot> FetchNarrowRiftAsync(string dcFilter, bool forceRefresh, CancellationToken token)
+    public async Task<NarrowRiftBucketSnapshot> FetchNarrowRiftAsync(
+        string dcFilter, bool forceRefresh, CancellationToken token, Action<NarrowRiftBucketSnapshot>? onProgress = null)
     {
         var now = _utcNow();
         var dcs = ResolveDcs(dcFilter);
@@ -130,6 +131,8 @@ public sealed class NestDirectSpotService : IDisposable
             }
 
             var rows = ParseMobTimers(timersDoc.RootElement, dcs);
+            DetectNewKillsAndInvalidate(NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.HuntKey, rows);
+
             var targets = new List<ParsedTimerRow>();
             foreach (var r in rows)
             {
@@ -138,129 +141,164 @@ public sealed class NestDirectSpotService : IDisposable
             }
 
             var budget = new ColdBearBudget(MaxColdBearQueriesPerFetch);
+            Action<Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>>, HashSet<(string WorldName, uint DisplayInstance)>, int, int, int>? progressCb = null;
+            if (onProgress != null)
+            {
+                progressCb = (partialGreens, pendingKeys, bHits, nHits, ccHits) =>
+                    onProgress(BuildNarrowRiftSnapshot(now, dcs, sPts, rows, targets.Count, partialGreens, false, bHits, nHits, ccHits, pendingKeys, pointsLoading: pendingKeys.Count > 0));
+            }
+
             var (greensByScope, ptsFromCache, bearHits, nestHits, crossCheckHits) = await ComputeGreenPointsDualSourceAsync(
-                NarrowRiftBucketClient.HuntKey, NarrowRiftBucketClient.TerritoryId, sPts, targets, now, forceRefresh, budget, token).ConfigureAwait(false);
+                NarrowRiftBucketClient.HuntKey, NarrowRiftBucketClient.TerritoryId, sPts, targets, now, forceRefresh, budget, token, progressCb).ConfigureAwait(false);
 
-            var openStops = new List<RiftBucketStopRow>();
-            var multiPt = new List<RiftBucketWorldStatus>();
-            var unmappedOpen = new List<RiftBucketWorldStatus>();
-            var cooling = new List<RiftBucketWorldStatus>();
-            var unknown = new List<RiftBucketWorldStatus>();
-            int totalForced = 0, totalOpen = 0;
-
-            foreach (var r in rows)
-            {
-                if (r.WindowStart is not { } openAt || r.WindowEnd is not { } forceAt)
-                {
-                    unknown.Add(new(r.DataCenter, r.WorldName, r.DisplayInstance, RiftBucketStage.Unknown,
-                        0, -2.0, "无记录", "暂无击杀计时记录", null, null, false, 0, []));
-                    continue;
-                }
-
-                var maintSuffix = r.MaintenanceCycle ? " · 维护周期" : "";
-                RiftBucketStage stage;
-                int pct;
-                double score;
-                string tag, detail;
-                if (now >= forceAt)
-                {
-                    stage = RiftBucketStage.Forced;
-                    pct = 100;
-                    score = 1000.0 + (now - forceAt).TotalHours;
-                    tag = "强制 100%";
-                    detail = $"已超强制 {BearRiftWindow.FormatDuration(now - forceAt)}{maintSuffix}";
-                    totalForced++;
-                }
-                else if (now >= openAt)
-                {
-                    stage = RiftBucketStage.Open;
-                    var span = Math.Max(1.0, (forceAt - openAt).TotalSeconds);
-                    var rawPct = (now - openAt).TotalSeconds / span * 100.0;
-                    pct = Math.Clamp((int)Math.Round(rawPct), 1, 99);
-                    score = rawPct;
-                    tag = $"进闸 {pct}%";
-                    detail = $"距强制 {BearRiftWindow.FormatDuration(forceAt - now)}{maintSuffix}";
-                    totalOpen++;
-                }
-                else
-                {
-                    stage = RiftBucketStage.Cooling;
-                    pct = 0;
-                    score = -1.0;
-                    tag = "未进闸";
-                    detail = $"距开闸 {BearRiftWindow.FormatDuration(openAt - now)}{maintSuffix}";
-                }
-
-                greensByScope.TryGetValue((r.WorldName, r.DisplayInstance), out var greens);
-                greens ??= [];
-
-                var killUnix = r.AnchorAt?.ToUnixTimeSeconds() ?? 0;
-                var wsStatus = new RiftBucketWorldStatus(r.DataCenter, r.WorldName, r.DisplayInstance, stage,
-                    pct, score, tag, detail, openAt, forceAt, r.MaintenanceCycle, killUnix, greens);
-
-                if (stage == RiftBucketStage.Cooling)
-                {
-                    cooling.Add(wsStatus);
-                    continue;
-                }
-
-                if (greens.Count == 0)
-                {
-                    unmappedOpen.Add(wsStatus);
-                    continue;
-                }
-
-                if (greens.Count >= 2)
-                    multiPt.Add(wsStatus);
-
-                var gpIds = greens.Select(g => g.Id).ToArray();
-                foreach (var gp in greens)
-                {
-                    openStops.Add(new RiftBucketStopRow(
-                        r.DataCenter, r.WorldName, r.DisplayInstance, stage, pct, score, tag, detail,
-                        openAt, forceAt, r.MaintenanceCycle, gp.Id, gp.X, gp.Y, greens.Count, gpIds));
-                }
-            }
-
-            openStops.Sort((a, b) =>
-            {
-                var c = b.ProgressScore.CompareTo(a.ProgressScore);
-                if (c != 0) return c;
-                c = CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName);
-                if (c != 0) return c;
-                c = a.Instance.CompareTo(b.Instance);
-                return c != 0 ? c : a.PointId.CompareTo(b.PointId);
-            });
-
-            var byPid = new Dictionary<int, (AfkSpotPointCoord Coord, List<RiftBucketStopRow> Stops, double MaxScore)>();
-            foreach (var stop in openStops)
-            {
-                if (!byPid.TryGetValue(stop.PointId, out var agg))
-                    byPid[stop.PointId] = agg = (new(stop.PointId, stop.X, stop.Y), new List<RiftBucketStopRow>(), double.MinValue);
-                agg.Stops.Add(stop);
-                if (stop.ProgressScore > agg.MaxScore)
-                    byPid[stop.PointId] = (agg.Coord, agg.Stops, stop.ProgressScore);
-            }
-            var activePts = byPid.Values
-                .OrderByDescending(v => v.Stops.Count)
-                .ThenByDescending(v => v.MaxScore)
-                .ThenBy(v => v.Coord.Id)
-                .Select(v => new RiftBucketActivePoint(v.Coord.Id, v.Coord.X, v.Coord.Y, v.Stops))
-                .ToList();
-
-            cooling.Sort((a, b) => Nullable.Compare(a.OpensAt, b.OpensAt) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
-            unmappedOpen.Sort((a, b) => b.ProgressScore.CompareTo(a.ProgressScore) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
-
-            return new NarrowRiftBucketSnapshot(
-                now, FormatScope(dcs), timersCached && ptsFromCache, 41f, sPts,
-                openStops, activePts, multiPt, unmappedOpen, cooling, unknown,
-                totalForced, totalOpen, rows.Count,
-                WarningNote: null,
-                SourceSummary: FormatSourceSummary(bearHits, nestHits, targets.Count, crossCheckHits));
+            return BuildNarrowRiftSnapshot(now, dcs, sPts, rows, targets.Count, greensByScope,
+                timersCached && ptsFromCache, bearHits, nestHits, crossCheckHits, pendingKeys: null, pointsLoading: false);
         }
     }
 
-    public async Task<AfkSpotSnapshot> FetchAfkAsync(string dcFilter, bool includeSoon, bool forceRefresh, CancellationToken token)
+    private static NarrowRiftBucketSnapshot BuildNarrowRiftSnapshot(
+        DateTimeOffset now,
+        IReadOnlyList<string> dcs,
+        IReadOnlyList<AfkSpotPointCoord> sPts,
+        IReadOnlyList<ParsedTimerRow> rows,
+        int targetCount,
+        IReadOnlyDictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> greensByScope,
+        bool fromCache,
+        int bearHits,
+        int nestHits,
+        int crossCheckHits,
+        IReadOnlySet<(string WorldName, uint DisplayInstance)>? pendingKeys,
+        bool pointsLoading)
+    {
+        var openStops = new List<RiftBucketStopRow>();
+        var multiPt = new List<RiftBucketWorldStatus>();
+        var pendingOpen = new List<RiftBucketWorldStatus>();
+        var unmappedOpen = new List<RiftBucketWorldStatus>();
+        var cooling = new List<RiftBucketWorldStatus>();
+        var unknown = new List<RiftBucketWorldStatus>();
+        int totalForced = 0, totalOpen = 0;
+
+        foreach (var r in rows)
+        {
+            if (r.WindowStart is not { } openAt || r.WindowEnd is not { } forceAt)
+            {
+                unknown.Add(new(r.DataCenter, r.WorldName, r.DisplayInstance, RiftBucketStage.Unknown,
+                    0, -2.0, "无记录", "暂无击杀计时记录", null, null, false, 0, []));
+                continue;
+            }
+
+            var maintSuffix = r.MaintenanceCycle ? " · 维护周期" : "";
+            RiftBucketStage stage;
+            int pct;
+            double score;
+            string tag, detail;
+            if (now >= forceAt)
+            {
+                stage = RiftBucketStage.Forced;
+                pct = 100;
+                score = 1000.0 + (now - forceAt).TotalHours;
+                tag = "强制 100%";
+                detail = $"已超强制 {BearRiftWindow.FormatDuration(now - forceAt)}{maintSuffix}";
+                totalForced++;
+            }
+            else if (now >= openAt)
+            {
+                stage = RiftBucketStage.Open;
+                var span = Math.Max(1.0, (forceAt - openAt).TotalSeconds);
+                var rawPct = (now - openAt).TotalSeconds / span * 100.0;
+                pct = Math.Clamp((int)Math.Round(rawPct), 1, 99);
+                score = rawPct;
+                tag = $"进闸 {pct}%";
+                detail = $"距强制 {BearRiftWindow.FormatDuration(forceAt - now)}{maintSuffix}";
+                totalOpen++;
+            }
+            else
+            {
+                stage = RiftBucketStage.Cooling;
+                pct = 0;
+                score = -1.0;
+                tag = "未进闸";
+                detail = $"距开闸 {BearRiftWindow.FormatDuration(openAt - now)}{maintSuffix}";
+            }
+
+            greensByScope.TryGetValue((r.WorldName, r.DisplayInstance), out var greens);
+            greens ??= [];
+
+            var killUnix = r.AnchorAt?.ToUnixTimeSeconds() ?? 0;
+            var wsStatus = new RiftBucketWorldStatus(r.DataCenter, r.WorldName, r.DisplayInstance, stage,
+                pct, score, tag, detail, openAt, forceAt, r.MaintenanceCycle, killUnix, greens);
+
+            if (stage == RiftBucketStage.Cooling)
+            {
+                cooling.Add(wsStatus);
+                continue;
+            }
+
+            if (greens.Count == 0)
+            {
+                if (pendingKeys != null && pendingKeys.Contains((r.WorldName, r.DisplayInstance)))
+                    pendingOpen.Add(wsStatus);
+                else
+                    unmappedOpen.Add(wsStatus);
+                continue;
+            }
+
+            if (greens.Count >= 2)
+                multiPt.Add(wsStatus);
+
+            var gpIds = greens.Select(g => g.Id).ToArray();
+            foreach (var gp in greens)
+            {
+                openStops.Add(new RiftBucketStopRow(
+                    r.DataCenter, r.WorldName, r.DisplayInstance, stage, pct, score, tag, detail,
+                    openAt, forceAt, r.MaintenanceCycle, gp.Id, gp.X, gp.Y, greens.Count, gpIds));
+            }
+        }
+
+        openStops.Sort((a, b) =>
+        {
+            var c = b.ProgressScore.CompareTo(a.ProgressScore);
+            if (c != 0) return c;
+            c = CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName);
+            if (c != 0) return c;
+            c = a.Instance.CompareTo(b.Instance);
+            return c != 0 ? c : a.PointId.CompareTo(b.PointId);
+        });
+
+        var byPid = new Dictionary<int, (AfkSpotPointCoord Coord, List<RiftBucketStopRow> Stops, double MaxScore)>();
+        foreach (var stop in openStops)
+        {
+            if (!byPid.TryGetValue(stop.PointId, out var agg))
+                byPid[stop.PointId] = agg = (new(stop.PointId, stop.X, stop.Y), new List<RiftBucketStopRow>(), double.MinValue);
+            agg.Stops.Add(stop);
+            if (stop.ProgressScore > agg.MaxScore)
+                byPid[stop.PointId] = (agg.Coord, agg.Stops, stop.ProgressScore);
+        }
+        var activePts = byPid.Values
+            .OrderByDescending(v => v.Stops.Count)
+            .ThenByDescending(v => v.MaxScore)
+            .ThenBy(v => v.Coord.Id)
+            .Select(v => new RiftBucketActivePoint(v.Coord.Id, v.Coord.X, v.Coord.Y, v.Stops))
+            .ToList();
+
+        pendingOpen.Sort((a, b) => b.ProgressScore.CompareTo(a.ProgressScore) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
+        cooling.Sort((a, b) => Nullable.Compare(a.OpensAt, b.OpensAt) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
+        unmappedOpen.Sort((a, b) => b.ProgressScore.CompareTo(a.ProgressScore) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
+
+        var resolvedCount = bearHits + nestHits;
+        return new NarrowRiftBucketSnapshot(
+            now, FormatScope(dcs), fromCache, 41f, sPts,
+            openStops, activePts, multiPt, unmappedOpen, cooling, unknown,
+            totalForced, totalOpen, rows.Count,
+            WarningNote: null,
+            SourceSummary: FormatSourceSummary(bearHits, nestHits, targetCount, crossCheckHits, pointsLoading, resolvedCount),
+            PendingPointWorlds: pendingOpen,
+            PointsLoading: pointsLoading);
+    }
+
+    public async Task<AfkSpotSnapshot> FetchAfkAsync(
+        string dcFilter, bool includeSoon, bool forceRefresh, CancellationToken token,
+        string? activeHuntKey = null, Action<AfkSpotSnapshot>? onProgress = null)
     {
         var now = _utcNow();
         var dcs = ResolveDcs(dcFilter);
@@ -285,21 +323,15 @@ public sealed class NestDirectSpotService : IDisposable
             if (missing == AfkSpotClient.AfkHunts.Count)
                 throw new InvalidOperationException("无法连接到上游计时接口，请检查网络后重试");
 
-            // Share ONE polite cold-query budget across all 3 AFK zones so Bear is never overloaded!
-            var sharedBearBudget = new ColdBearBudget(MaxColdBearQueriesPerFetch);
-            var blocks = new List<AfkSpotZoneBlock>(AfkSpotClient.AfkHunts.Count);
-            var nearest = new List<AfkSpotNearestPreview>();
-            int totalBear = 0, totalNest = 0, totalCrossCheck = 0, totalTargets = 0;
-
-            var blockTasks = AfkSpotClient.AfkHunts.Select(async hunt =>
+            var parsedByHunt = new Dictionary<string, (AfkHuntDefinition Hunt, IReadOnlyList<AfkSpotPointCoord> SPts, List<ParsedTimerRow> Rows, List<ParsedTimerRow> ActiveRows, List<AfkSpotNearestPreview> Cooling, int ForcedCount, int OpenCount, int SoonCount)>(StringComparer.Ordinal);
+            foreach (var hunt in AfkSpotClient.AfkHunts)
             {
                 var sPts = await zoneTasks[hunt.HuntKey].ConfigureAwait(false);
                 var tDoc = timerDocs[hunt.HuntKey];
-                if (tDoc == null)
-                    return (Block: new AfkSpotZoneBlock(hunt, 41f, sPts, [], [], 0, 0, 0, [], []),
-                        Cooling: new List<AfkSpotNearestPreview>(), Bear: 0, Nest: 0, CrossCheck: 0, Targets: 0);
+                var rows = tDoc != null ? ParseMobTimers(tDoc.RootElement, dcs) : new List<ParsedTimerRow>();
+                if (tDoc != null)
+                    DetectNewKillsAndInvalidate(hunt.MobId, hunt.TerritoryId, hunt.HuntKey, rows);
 
-                var rows = ParseMobTimers(tDoc.RootElement, dcs);
                 var activeRows = new List<ParsedTimerRow>();
                 var zoneCooling = new List<AfkSpotNearestPreview>();
                 int forcedCount = 0, openCount = 0, soonCount = 0;
@@ -308,126 +340,81 @@ public sealed class NestDirectSpotService : IDisposable
                 {
                     if (r.WindowStart is not { } openAt || r.WindowEnd is not { } forceAt) continue;
                     var remToOpen = openAt - now;
-                    if (now >= forceAt)
-                    {
-                        forcedCount++;
-                        activeRows.Add(r);
-                    }
-                    else if (now >= openAt)
-                    {
-                        openCount++;
-                        activeRows.Add(r);
-                    }
-                    else if (includeSoon && remToOpen <= soonSpan)
-                    {
-                        soonCount++;
-                        activeRows.Add(r);
-                    }
-                    else
-                    {
-                        zoneCooling.Add(new(r.DataCenter, r.WorldName, hunt.ZoneCn, hunt.NameCn,
-                            openAt, Math.Max(0L, (long)remToOpen.TotalSeconds)));
-                    }
+                    if (now >= forceAt) { forcedCount++; activeRows.Add(r); }
+                    else if (now >= openAt) { openCount++; activeRows.Add(r); }
+                    else if (includeSoon && remToOpen <= soonSpan) { soonCount++; activeRows.Add(r); }
+                    else zoneCooling.Add(new(r.DataCenter, r.WorldName, hunt.ZoneCn, hunt.NameCn, openAt, Math.Max(0L, (long)remToOpen.TotalSeconds)));
                 }
+                parsedByHunt[hunt.HuntKey] = (hunt, sPts, rows, activeRows, zoneCooling, forcedCount, openCount, soonCount);
+            }
+
+            var warning = missing > 0 ? $"部分挂机地图计时暂不可用（{missing}/{AfkSpotClient.AfkHunts.Count}）" : null;
+
+            // Progressive active-zone mode: immediately publish timers for all 3 AFK cards,
+            // and fetch green points ONLY for the currently selected hunt (zero traffic for unselected zones).
+            if (onProgress != null && !string.IsNullOrEmpty(activeHuntKey) && parsedByHunt.TryGetValue(activeHuntKey, out var activeData))
+            {
+                var emptyGreens = new Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>>();
+                var blockMap = new Dictionary<string, AfkSpotZoneBlock>(StringComparer.Ordinal);
+                var nearestList = new List<AfkSpotNearestPreview>();
+                foreach (var hunt in AfkSpotClient.AfkHunts)
+                {
+                    var d = parsedByHunt[hunt.HuntKey];
+                    var cachedOnly = ReadFreshBearCacheGreens(hunt.HuntKey, d.SPts, d.ActiveRows, forceRefresh);
+                    var isActive = hunt.HuntKey == activeHuntKey;
+                    var pendingSet = isActive
+                        ? d.ActiveRows.Select(r => (r.WorldName, r.DisplayInstance)).Where(k => !cachedOnly.ContainsKey(k)).ToHashSet()
+                        : null;
+                    var (blk, blkCool) = BuildAfkZoneBlock(d.Hunt, d.SPts, d.ActiveRows, d.Cooling, d.ForcedCount, d.OpenCount, d.SoonCount, now,
+                        cachedOnly, pendingSet, pointsLoading: isActive && pendingSet is { Count: > 0 });
+                    blockMap[hunt.HuntKey] = blk;
+                    nearestList.AddRange(blkCool);
+                }
+
+                AfkSpotSnapshot AssembleSnapshot(int bearHits, int nestHits, int ccHits, bool loading)
+                {
+                    var orderedBlocks = AfkSpotClient.AfkHunts.Select(h => blockMap[h.HuntKey]).ToList();
+                    var cool = orderedBlocks.SelectMany(b => b.CoolingList).OrderBy(x => x.RemainingSec).Take(6).ToList();
+                    return new AfkSpotSnapshot(now, FormatScope(dcs), includeSoon, orderedBlocks, cool, warning,
+                        FormatSourceSummary(bearHits, nestHits, activeData.ActiveRows.Count, ccHits, loading, bearHits + nestHits));
+                }
+
+                var budget = new ColdBearBudget(MaxColdBearQueriesPerFetch);
+                var (greensByScope, _, bHits, nHits, ccHits) = await ComputeGreenPointsDualSourceAsync(
+                    activeData.Hunt.HuntKey, activeData.Hunt.TerritoryId, activeData.SPts, activeData.ActiveRows, now, forceRefresh, budget, token,
+                    (partialGreens, pendingKeys, curBear, curNest, curCc) =>
+                    {
+                        var (blk, _) = BuildAfkZoneBlock(activeData.Hunt, activeData.SPts, activeData.ActiveRows, activeData.Cooling,
+                            activeData.ForcedCount, activeData.OpenCount, activeData.SoonCount, now, partialGreens, pendingKeys, pendingKeys.Count > 0);
+                        blockMap[activeHuntKey] = blk;
+                        onProgress(AssembleSnapshot(curBear, curNest, curCc, loading: pendingKeys.Count > 0));
+                    }).ConfigureAwait(false);
+
+                var (finalActiveBlk, _) = BuildAfkZoneBlock(activeData.Hunt, activeData.SPts, activeData.ActiveRows, activeData.Cooling,
+                    activeData.ForcedCount, activeData.OpenCount, activeData.SoonCount, now, greensByScope, pendingKeys: null, pointsLoading: false);
+                blockMap[activeHuntKey] = finalActiveBlk;
+                return AssembleSnapshot(bHits, nHits, ccHits, loading: false);
+            }
+
+            // Share ONE polite cold-query budget across all 3 AFK zones so Bear is never overloaded!
+            var sharedBearBudget = new ColdBearBudget(MaxColdBearQueriesPerFetch);
+            var blocks = new List<AfkSpotZoneBlock>(AfkSpotClient.AfkHunts.Count);
+            var nearest = new List<AfkSpotNearestPreview>();
+            int totalBear = 0, totalNest = 0, totalCrossCheck = 0, totalTargets = 0;
+
+            var blockTasks = AfkSpotClient.AfkHunts.Select(async hunt =>
+            {
+                var d = parsedByHunt[hunt.HuntKey];
+                if (timerDocs[hunt.HuntKey] == null)
+                    return (Block: new AfkSpotZoneBlock(hunt, 41f, d.SPts, [], [], 0, 0, 0, [], []),
+                        Cooling: new List<AfkSpotNearestPreview>(), Bear: 0, Nest: 0, CrossCheck: 0, Targets: 0);
 
                 var (greensByScope, _, bearHits, nestHits, crossCheckHits) = await ComputeGreenPointsDualSourceAsync(
-                    hunt.HuntKey, hunt.TerritoryId, sPts, activeRows, now, forceRefresh, sharedBearBudget, token).ConfigureAwait(false);
+                    hunt.HuntKey, hunt.TerritoryId, d.SPts, d.ActiveRows, now, forceRefresh, sharedBearBudget, token).ConfigureAwait(false);
 
-                var worldItems = new List<(AfkSpotWorldEntry Entry, IReadOnlyList<AfkSpotPointCoord> Greens)>();
-                foreach (var r in activeRows)
-                {
-                    var openAt = r.WindowStart!.Value;
-                    var forceAt = r.WindowEnd!.Value;
-                    var remSec = Math.Max(0L, (long)(openAt - now).TotalSeconds);
-
-                    AfkSpotStage stage;
-                    int pct;
-                    string tag, shortTag, sub;
-                    if (now >= forceAt)
-                    {
-                        stage = AfkSpotStage.Forced; pct = 100;
-                        tag = "强制 100%"; shortTag = "强制";
-                        sub = $"已超强制 {AfkSpotClient.FormatDur((long)(now - forceAt).TotalSeconds)}";
-                    }
-                    else if (now >= openAt)
-                    {
-                        var span = Math.Max(1.0, (forceAt - openAt).TotalSeconds);
-                        pct = Math.Clamp((int)Math.Round((now - openAt).TotalSeconds / span * 100.0), 1, 99);
-                        stage = AfkSpotStage.Open;
-                        tag = $"进闸 {pct}%"; shortTag = $"{pct}%";
-                        sub = $"距强制 {AfkSpotClient.FormatDur((long)(forceAt - now).TotalSeconds)}";
-                    }
-                    else
-                    {
-                        stage = AfkSpotStage.Soon; pct = 0;
-                        var dur = AfkSpotClient.FormatDur(remSec);
-                        tag = $"{dur}后进闸"; shortTag = dur;
-                        sub = $"{KirlirgerClient.FormatDayTag(openAt, now)} {openAt.ToLocalTime():HH:mm} 进闸";
-                    }
-
-                    greensByScope.TryGetValue((r.WorldName, r.DisplayInstance), out var greens);
-                    greens ??= [];
-                    var entry = new AfkSpotWorldEntry(r.DataCenter, r.WorldName, stage, pct, tag, shortTag, sub,
-                        remSec, greens.Count, greens.Select(g => g.Id).ToArray());
-                    worldItems.Add((entry, greens));
-                }
-
-                worldItems.Sort((a, b) =>
-                {
-                    var c = a.Entry.Stage.CompareTo(b.Entry.Stage);
-                    if (c != 0) return c;
-                    if (a.Entry.Stage == AfkSpotStage.Soon)
-                    {
-                        c = a.Entry.RemainingToOpenSec.CompareTo(b.Entry.RemainingToOpenSec);
-                        if (c != 0) return c;
-                    }
-                    else
-                    {
-                        c = b.Entry.Percent.CompareTo(a.Entry.Percent);
-                        if (c != 0) return c;
-                    }
-                    c = a.Entry.GreenCount.CompareTo(b.Entry.GreenCount);
-                    return c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.Entry.WorldName, b.Entry.WorldName);
-                });
-
-                var byPid = new Dictionary<int, (AfkSpotPointCoord Coord, List<AfkSpotWorldEntry> Worlds, int MaxPct)>();
-                var multiPt = new List<AfkSpotMultiPointWorld>();
-                var unmappedOpen = new List<AfkSpotWorldEntry>();
-                foreach (var (entry, greens) in worldItems)
-                {
-                    if (greens.Count == 0)
-                    {
-                        if (entry.Stage == AfkSpotStage.Soon)
-                            zoneCooling.Add(new(entry.DataCenter, entry.WorldName, hunt.ZoneCn, hunt.NameCn,
-                                now.AddSeconds(entry.RemainingToOpenSec), entry.RemainingToOpenSec));
-                        else
-                            unmappedOpen.Add(entry);
-                        continue;
-                    }
-                    if (greens.Count >= 2)
-                        multiPt.Add(new(entry.DataCenter, entry.WorldName, entry.Stage, entry.ShortTag, entry.GreenCount, entry.GreenPointIds));
-                    foreach (var gp in greens)
-                    {
-                        if (!byPid.TryGetValue(gp.Id, out var agg))
-                            byPid[gp.Id] = agg = (gp, new List<AfkSpotWorldEntry>(), -1);
-                        agg.Worlds.Add(entry);
-                        if (entry.Percent > agg.MaxPct)
-                            byPid[gp.Id] = (agg.Coord, agg.Worlds, entry.Percent);
-                    }
-                }
-
-                var activePoints = byPid.Values
-                    .OrderByDescending(v => v.Worlds.Count)
-                    .ThenByDescending(v => v.MaxPct)
-                    .ThenBy(v => v.Coord.Id)
-                    .Select(v => new AfkSpotActivePoint(v.Coord.Id, v.Coord.X, v.Coord.Y, v.Worlds))
-                    .ToList();
-
-                zoneCooling.Sort((a, b) => a.RemainingSec.CompareTo(b.RemainingSec) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
-
-                var block = new AfkSpotZoneBlock(hunt, 41f, sPts, activePoints, multiPt,
-                    openCount, forcedCount, soonCount, zoneCooling, unmappedOpen);
-                return (Block: block, Cooling: zoneCooling, Bear: bearHits, Nest: nestHits, CrossCheck: crossCheckHits, Targets: activeRows.Count);
+                var (block, zoneCooling) = BuildAfkZoneBlock(d.Hunt, d.SPts, d.ActiveRows, d.Cooling, d.ForcedCount, d.OpenCount, d.SoonCount, now,
+                    greensByScope, pendingKeys: null, pointsLoading: false);
+                return (Block: block, Cooling: zoneCooling, Bear: bearHits, Nest: nestHits, CrossCheck: crossCheckHits, Targets: d.ActiveRows.Count);
             }).ToArray();
 
             var built = await Task.WhenAll(blockTasks).ConfigureAwait(false);
@@ -442,7 +429,6 @@ public sealed class NestDirectSpotService : IDisposable
             }
 
             nearest.Sort((a, b) => a.RemainingSec.CompareTo(b.RemainingSec));
-            var warning = missing > 0 ? $"部分挂机地图计时暂不可用（{missing}/{AfkSpotClient.AfkHunts.Count}）" : null;
             return new AfkSpotSnapshot(now, FormatScope(dcs), includeSoon, blocks, nearest.Take(6).ToList(),
                 warning, FormatSourceSummary(totalBear, totalNest, totalTargets, totalCrossCheck));
         }
@@ -452,7 +438,122 @@ public sealed class NestDirectSpotService : IDisposable
         }
     }
 
-    public async Task<KirlirgerSnapshot> FetchKirlirgerAsync(string dcFilter, bool forceRefresh, CancellationToken token)
+    private static (AfkSpotZoneBlock Block, List<AfkSpotNearestPreview> Cooling) BuildAfkZoneBlock(
+        AfkHuntDefinition hunt,
+        IReadOnlyList<AfkSpotPointCoord> sPts,
+        IReadOnlyList<ParsedTimerRow> activeRows,
+        IReadOnlyList<AfkSpotNearestPreview> baseCooling,
+        int forcedCount,
+        int openCount,
+        int soonCount,
+        DateTimeOffset now,
+        IReadOnlyDictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> greensByScope,
+        IReadOnlySet<(string WorldName, uint DisplayInstance)>? pendingKeys,
+        bool pointsLoading)
+    {
+        var zoneCooling = new List<AfkSpotNearestPreview>(baseCooling);
+        var worldItems = new List<(AfkSpotWorldEntry Entry, IReadOnlyList<AfkSpotPointCoord> Greens, bool Pending)>();
+        foreach (var r in activeRows)
+        {
+            var openAt = r.WindowStart!.Value;
+            var forceAt = r.WindowEnd!.Value;
+            var remSec = Math.Max(0L, (long)(openAt - now).TotalSeconds);
+
+            AfkSpotStage stage;
+            int pct;
+            string tag, shortTag, sub;
+            if (now >= forceAt)
+            {
+                stage = AfkSpotStage.Forced; pct = 100;
+                tag = "强制 100%"; shortTag = "强制";
+                sub = $"已超强制 {AfkSpotClient.FormatDur((long)(now - forceAt).TotalSeconds)}";
+            }
+            else if (now >= openAt)
+            {
+                var span = Math.Max(1.0, (forceAt - openAt).TotalSeconds);
+                pct = Math.Clamp((int)Math.Round((now - openAt).TotalSeconds / span * 100.0), 1, 99);
+                stage = AfkSpotStage.Open;
+                tag = $"进闸 {pct}%"; shortTag = $"{pct}%";
+                sub = $"距强制 {AfkSpotClient.FormatDur((long)(forceAt - now).TotalSeconds)}";
+            }
+            else
+            {
+                stage = AfkSpotStage.Soon; pct = 0;
+                var dur = AfkSpotClient.FormatDur(remSec);
+                tag = $"{dur}后进闸"; shortTag = dur;
+                sub = $"{KirlirgerClient.FormatDayTag(openAt, now)} {openAt.ToLocalTime():HH:mm} 进闸";
+            }
+
+            greensByScope.TryGetValue((r.WorldName, r.DisplayInstance), out var greens);
+            greens ??= [];
+            var isPending = greens.Count == 0 && pendingKeys != null && pendingKeys.Contains((r.WorldName, r.DisplayInstance));
+            var entry = new AfkSpotWorldEntry(r.DataCenter, r.WorldName, stage, pct, tag, shortTag, sub,
+                remSec, greens.Count, greens.Select(g => g.Id).ToArray());
+            worldItems.Add((entry, greens, isPending));
+        }
+
+        worldItems.Sort((a, b) =>
+        {
+            var c = a.Entry.Stage.CompareTo(b.Entry.Stage);
+            if (c != 0) return c;
+            if (a.Entry.Stage == AfkSpotStage.Soon)
+            {
+                c = a.Entry.RemainingToOpenSec.CompareTo(b.Entry.RemainingToOpenSec);
+                if (c != 0) return c;
+            }
+            else
+            {
+                c = b.Entry.Percent.CompareTo(a.Entry.Percent);
+                if (c != 0) return c;
+            }
+            c = a.Entry.GreenCount.CompareTo(b.Entry.GreenCount);
+            return c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.Entry.WorldName, b.Entry.WorldName);
+        });
+
+        var byPid = new Dictionary<int, (AfkSpotPointCoord Coord, List<AfkSpotWorldEntry> Worlds, int MaxPct)>();
+        var multiPt = new List<AfkSpotMultiPointWorld>();
+        var pendingOpen = new List<AfkSpotWorldEntry>();
+        var unmappedOpen = new List<AfkSpotWorldEntry>();
+        foreach (var (entry, greens, isPending) in worldItems)
+        {
+            if (greens.Count == 0)
+            {
+                if (isPending)
+                    pendingOpen.Add(entry);
+                else if (entry.Stage == AfkSpotStage.Soon)
+                    zoneCooling.Add(new(entry.DataCenter, entry.WorldName, hunt.ZoneCn, hunt.NameCn,
+                        now.AddSeconds(entry.RemainingToOpenSec), entry.RemainingToOpenSec));
+                else
+                    unmappedOpen.Add(entry);
+                continue;
+            }
+            if (greens.Count >= 2)
+                multiPt.Add(new(entry.DataCenter, entry.WorldName, entry.Stage, entry.ShortTag, entry.GreenCount, entry.GreenPointIds));
+            foreach (var gp in greens)
+            {
+                if (!byPid.TryGetValue(gp.Id, out var agg))
+                    byPid[gp.Id] = agg = (gp, new List<AfkSpotWorldEntry>(), -1);
+                agg.Worlds.Add(entry);
+                if (entry.Percent > agg.MaxPct)
+                    byPid[gp.Id] = (agg.Coord, agg.Worlds, entry.Percent);
+            }
+        }
+
+        var activePoints = byPid.Values
+            .OrderByDescending(v => v.Worlds.Count)
+            .ThenByDescending(v => v.MaxPct)
+            .ThenBy(v => v.Coord.Id)
+            .Select(v => new AfkSpotActivePoint(v.Coord.Id, v.Coord.X, v.Coord.Y, v.Worlds))
+            .ToList();
+
+        zoneCooling.Sort((a, b) => a.RemainingSec.CompareTo(b.RemainingSec) is var c && c != 0 ? c : CnWorldCatalog.CompareBearWorldOrder(a.WorldName, b.WorldName));
+
+        return (new AfkSpotZoneBlock(hunt, 41f, sPts, activePoints, multiPt,
+            openCount, forcedCount, soonCount, zoneCooling, unmappedOpen, pendingOpen, pointsLoading), zoneCooling);
+    }
+
+    public async Task<KirlirgerSnapshot> FetchKirlirgerAsync(
+        string dcFilter, bool forceRefresh, CancellationToken token, Action<KirlirgerSnapshot>? onProgress = null)
     {
         var now = _utcNow();
         var dcs = ResolveDcs(dcFilter);
@@ -473,122 +574,193 @@ public sealed class NestDirectSpotService : IDisposable
             }
 
             var rows = ParseMobTimers(timersDoc.RootElement, dcs);
+            DetectNewKillsAndInvalidate(KirlirgerClient.MobId, KirlirgerClient.TerritoryId, KirlirgerClient.HuntKey, rows);
+
             var targets = rows.Where(r => r.WindowStart is { } ws && now >= ws && r.AnchorAt.HasValue).ToList();
             var budget = new ColdBearBudget(MaxColdBearQueriesPerFetch);
+            Action<Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>>, HashSet<(string WorldName, uint DisplayInstance)>, int, int, int>? progressCb = null;
+            if (onProgress != null)
+            {
+                progressCb = (partialGreens, pendingKeys, bHits, nHits, ccHits) =>
+                    onProgress(BuildKirlirgerSnapshot(now, dcs, nextWindows, sPts, rows, targets.Count, partialGreens, bHits, nHits, ccHits, pendingKeys, pendingKeys.Count > 0));
+            }
+
             var (greensByScope, _, bearHits, nestHits, crossCheckHits) = await ComputeGreenPointsDualSourceAsync(
-                KirlirgerClient.HuntKey, KirlirgerClient.TerritoryId, sPts, targets, now, forceRefresh, budget, token).ConfigureAwait(false);
+                KirlirgerClient.HuntKey, KirlirgerClient.TerritoryId, sPts, targets, now, forceRefresh, budget, token, progressCb).ConfigureAwait(false);
 
-            var evalAt = nextWindows.Count > 0 && nextWindows[0].Begin > now ? nextWindows[0].Begin : now;
-
-            static int CalcPct(DateTimeOffset t, DateTimeOffset oa, DateTimeOffset fa)
-            {
-                if (fa <= oa || t <= oa) return 0;
-                if (t >= fa) return 100;
-                return Math.Clamp((int)Math.Round((t - oa).TotalSeconds / (fa - oa).TotalSeconds * 100.0), 0, 100);
-            }
-
-            var dcBlocks = new List<KirlirgerDcBlock>(dcs.Count);
-            var allStatuses = new List<KirlirgerWorldStatus>(rows.Count);
-            int totalForced = 0, totalOpenOrForced = 0;
-
-            foreach (var dc in dcs)
-            {
-                var dcRows = rows.Where(r => r.DataCenter == dc).ToList();
-                var statuses = new List<KirlirgerWorldStatus>(dcRows.Count);
-                int dcForced = 0, dcOpenOrForced = 0;
-
-                foreach (var r in dcRows)
-                {
-                    greensByScope.TryGetValue((r.WorldName, r.DisplayInstance), out var greens);
-                    greens ??= [];
-
-                    if (r.WindowStart is not { } openAt || r.WindowEnd is not { } forceAt)
-                    {
-                        statuses.Add(new(r.DataCenter, r.WorldName, KirlirgerWorldStage.Unknown, 0, 0, "无记录",
-                            null, null, false, 0, greens));
-                        continue;
-                    }
-
-                    var curPct = CalcPct(now, openAt, forceAt);
-                    var winPct = CalcPct(evalAt, openAt, forceAt);
-                    KirlirgerWorldStage stage;
-                    string tag;
-                    if (now >= forceAt)
-                    {
-                        stage = KirlirgerWorldStage.Forced;
-                        curPct = 100;
-                        winPct = 100;
-                        tag = "已强制";
-                        dcForced++;
-                        dcOpenOrForced++;
-                    }
-                    else if (now >= openAt)
-                    {
-                        stage = KirlirgerWorldStage.Open;
-                        tag = winPct >= 100 ? "窗前满" : winPct >= 70 ? "高概率" : "已进闸";
-                        dcOpenOrForced++;
-                    }
-                    else
-                    {
-                        stage = KirlirgerWorldStage.Cooling;
-                        tag = "未进闸";
-                    }
-
-                    statuses.Add(new(r.DataCenter, r.WorldName, stage, winPct, curPct, tag,
-                        openAt, forceAt, r.MaintenanceCycle, r.AnchorAt?.ToUnixTimeSeconds() ?? 0, greens));
-                }
-
-                totalForced += dcForced;
-                totalOpenOrForced += dcOpenOrForced;
-                dcBlocks.Add(new(dc, statuses, dcForced, dcOpenOrForced));
-                allStatuses.AddRange(statuses);
-            }
-
-            var byPid = new Dictionary<int, (AfkSpotPointCoord Coord, List<KirlirgerWorldStatus> Worlds, int MaxPct)>();
-            var multiPt = new List<KirlirgerWorldStatus>();
-            foreach (var s in allStatuses.OrderBy(r => r.Stage).ThenByDescending(r => r.WindowPercent).ThenBy(r => r.ForceAt))
-            {
-                if (s.GreenPoints.Count == 0) continue;
-                if (s.GreenPoints.Count >= 2) multiPt.Add(s);
-                foreach (var gp in s.GreenPoints)
-                {
-                    if (!byPid.TryGetValue(gp.Id, out var agg))
-                        byPid[gp.Id] = agg = (gp, new List<KirlirgerWorldStatus>(), -1);
-                    agg.Worlds.Add(s);
-                    if (s.WindowPercent > agg.MaxPct)
-                        byPid[gp.Id] = (agg.Coord, agg.Worlds, s.WindowPercent);
-                }
-            }
-
-            var activePts = byPid.Values
-                .OrderByDescending(v => v.Worlds.Count)
-                .ThenByDescending(v => v.MaxPct)
-                .ThenBy(v => v.Coord.Id)
-                .Select(v => new KirlirgerActivePoint(v.Coord.Id, v.Coord.X, v.Coord.Y, v.Worlds))
-                .ToList();
-
-            var cooling = allStatuses
-                .Where(r => r.Stage == KirlirgerWorldStage.Cooling)
-                .OrderBy(r => r.OpenAt ?? DateTimeOffset.MaxValue)
-                .ThenBy(r => CnWorldCatalog.GetBearWorldRank(r.WorldName))
-                .ThenBy(r => r.WorldName, StringComparer.Ordinal)
-                .ToList();
-            var unmappedOpen = allStatuses
-                .Where(r => r.Stage is KirlirgerWorldStage.Forced or KirlirgerWorldStage.Open && r.GreenPoints.Count == 0)
-                .OrderBy(r => r.Stage).ThenByDescending(r => r.WindowPercent)
-                .ThenBy(r => CnWorldCatalog.GetBearWorldRank(r.WorldName))
-                .ToList();
-            var unknown = allStatuses
-                .Where(r => r.Stage == KirlirgerWorldStage.Unknown)
-                .OrderBy(r => CnWorldCatalog.GetBearWorldRank(r.WorldName))
-                .ThenBy(r => r.DataCenter, StringComparer.Ordinal).ThenBy(r => r.WorldName, StringComparer.Ordinal)
-                .ToList();
-
-            return new KirlirgerSnapshot(now, FormatScope(dcs), 0, nextWindows, dcBlocks,
-                totalForced, totalOpenOrForced, allStatuses.Count,
-                41f, sPts, activePts, multiPt, null, cooling, unmappedOpen, unknown,
-                SourceSummary: FormatSourceSummary(bearHits, nestHits, targets.Count, crossCheckHits));
+            return BuildKirlirgerSnapshot(now, dcs, nextWindows, sPts, rows, targets.Count, greensByScope,
+                bearHits, nestHits, crossCheckHits, pendingKeys: null, pointsLoading: false);
         }
+    }
+
+    private static KirlirgerSnapshot BuildKirlirgerSnapshot(
+        DateTimeOffset now,
+        IReadOnlyList<string> dcs,
+        IReadOnlyList<KirlirgerWeatherWindow> nextWindows,
+        IReadOnlyList<AfkSpotPointCoord> sPts,
+        IReadOnlyList<ParsedTimerRow> rows,
+        int targetCount,
+        IReadOnlyDictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> greensByScope,
+        int bearHits,
+        int nestHits,
+        int crossCheckHits,
+        IReadOnlySet<(string WorldName, uint DisplayInstance)>? pendingKeys,
+        bool pointsLoading)
+    {
+        var evalAt = nextWindows.Count > 0 && nextWindows[0].Begin > now ? nextWindows[0].Begin : now;
+
+        static int CalcPct(DateTimeOffset t, DateTimeOffset oa, DateTimeOffset fa)
+        {
+            if (fa <= oa || t <= oa) return 0;
+            if (t >= fa) return 100;
+            return Math.Clamp((int)Math.Round((t - oa).TotalSeconds / (fa - oa).TotalSeconds * 100.0), 0, 100);
+        }
+
+        var dcBlocks = new List<KirlirgerDcBlock>(dcs.Count);
+        var allStatuses = new List<KirlirgerWorldStatus>(rows.Count);
+        int totalForced = 0, totalOpenOrForced = 0;
+
+        foreach (var dc in dcs)
+        {
+            var dcRows = rows.Where(r => r.DataCenter == dc).ToList();
+            var statuses = new List<KirlirgerWorldStatus>(dcRows.Count);
+            int dcForced = 0, dcOpenOrForced = 0;
+
+            foreach (var r in dcRows)
+            {
+                greensByScope.TryGetValue((r.WorldName, r.DisplayInstance), out var greens);
+                greens ??= [];
+
+                if (r.WindowStart is not { } openAt || r.WindowEnd is not { } forceAt)
+                {
+                    statuses.Add(new(r.DataCenter, r.WorldName, KirlirgerWorldStage.Unknown, 0, 0, "无记录",
+                        null, null, false, 0, greens));
+                    continue;
+                }
+
+                var curPct = CalcPct(now, openAt, forceAt);
+                var winPct = CalcPct(evalAt, openAt, forceAt);
+                KirlirgerWorldStage stage;
+                string tag;
+                if (now >= forceAt)
+                {
+                    stage = KirlirgerWorldStage.Forced;
+                    curPct = 100;
+                    winPct = 100;
+                    tag = "已强制";
+                    dcForced++;
+                    dcOpenOrForced++;
+                }
+                else if (now >= openAt)
+                {
+                    stage = KirlirgerWorldStage.Open;
+                    tag = winPct >= 100 ? "窗前满" : winPct >= 70 ? "高概率" : "已进闸";
+                    dcOpenOrForced++;
+                }
+                else
+                {
+                    stage = KirlirgerWorldStage.Cooling;
+                    tag = "未进闸";
+                }
+
+                statuses.Add(new(r.DataCenter, r.WorldName, stage, winPct, curPct, tag,
+                    openAt, forceAt, r.MaintenanceCycle, r.AnchorAt?.ToUnixTimeSeconds() ?? 0, greens));
+            }
+
+            totalForced += dcForced;
+            totalOpenOrForced += dcOpenOrForced;
+            dcBlocks.Add(new(dc, statuses, dcForced, dcOpenOrForced));
+            allStatuses.AddRange(statuses);
+        }
+
+        var byPid = new Dictionary<int, (AfkSpotPointCoord Coord, List<KirlirgerWorldStatus> Worlds, int MaxPct)>();
+        var multiPt = new List<KirlirgerWorldStatus>();
+        foreach (var s in allStatuses.OrderBy(r => r.Stage).ThenByDescending(r => r.WindowPercent).ThenBy(r => r.ForceAt))
+        {
+            if (s.GreenPoints.Count == 0) continue;
+            if (s.GreenPoints.Count >= 2) multiPt.Add(s);
+            foreach (var gp in s.GreenPoints)
+            {
+                if (!byPid.TryGetValue(gp.Id, out var agg))
+                    byPid[gp.Id] = agg = (gp, new List<KirlirgerWorldStatus>(), -1);
+                agg.Worlds.Add(s);
+                if (s.WindowPercent > agg.MaxPct)
+                    byPid[gp.Id] = (agg.Coord, agg.Worlds, s.WindowPercent);
+            }
+        }
+
+        var activePts = byPid.Values
+            .OrderByDescending(v => v.Worlds.Count)
+            .ThenByDescending(v => v.MaxPct)
+            .ThenBy(v => v.Coord.Id)
+            .Select(v => new KirlirgerActivePoint(v.Coord.Id, v.Coord.X, v.Coord.Y, v.Worlds))
+            .ToList();
+
+        var cooling = allStatuses
+            .Where(r => r.Stage == KirlirgerWorldStage.Cooling)
+            .OrderBy(r => r.OpenAt ?? DateTimeOffset.MaxValue)
+            .ThenBy(r => CnWorldCatalog.GetBearWorldRank(r.WorldName))
+            .ThenBy(r => r.WorldName, StringComparer.Ordinal)
+            .ToList();
+        var pendingOpen = new List<KirlirgerWorldStatus>();
+        var unmappedOpen = new List<KirlirgerWorldStatus>();
+        foreach (var r in allStatuses
+            .Where(r => r.Stage is KirlirgerWorldStage.Forced or KirlirgerWorldStage.Open && r.GreenPoints.Count == 0)
+            .OrderBy(r => r.Stage).ThenByDescending(r => r.WindowPercent)
+            .ThenBy(r => CnWorldCatalog.GetBearWorldRank(r.WorldName)))
+        {
+            if (pendingKeys != null && pendingKeys.Contains((r.WorldName, 0u)))
+                pendingOpen.Add(r);
+            else
+                unmappedOpen.Add(r);
+        }
+        var unknown = allStatuses
+            .Where(r => r.Stage == KirlirgerWorldStage.Unknown)
+            .OrderBy(r => CnWorldCatalog.GetBearWorldRank(r.WorldName))
+            .ThenBy(r => r.DataCenter, StringComparer.Ordinal).ThenBy(r => r.WorldName, StringComparer.Ordinal)
+            .ToList();
+
+        return new KirlirgerSnapshot(now, FormatScope(dcs), 0, nextWindows, dcBlocks,
+            totalForced, totalOpenOrForced, allStatuses.Count,
+            41f, sPts, activePts, multiPt, null, cooling, unmappedOpen, unknown,
+            SourceSummary: FormatSourceSummary(bearHits, nestHits, targetCount, crossCheckHits, pointsLoading, bearHits + nestHits),
+            PendingPointWorlds: pendingOpen,
+            PointsLoading: pointsLoading);
+    }
+
+    private void DetectNewKillsAndInvalidate(uint mobId, uint territoryId, string huntKey, IReadOnlyList<ParsedTimerRow> rows)
+    {
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var r = rows[i];
+            if (r.AnchorAt is { } anchor)
+                _cache.RecordAnchorAndDetectNewKill(mobId, territoryId, huntKey, r.WorldName, r.WorldLabel, r.DisplayInstance, anchor.ToUnixTimeMilliseconds());
+        }
+    }
+
+    private Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> ReadFreshBearCacheGreens(
+        string huntKey, IReadOnlyList<AfkSpotPointCoord> sPts, IReadOnlyList<ParsedTimerRow> targets, bool forceRefresh)
+    {
+        var greens = new Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>>();
+        if (string.IsNullOrEmpty(_bearHuntMapUrl) || sPts.Count == 0 || targets.Count == 0)
+            return greens;
+        foreach (var t in targets)
+        {
+            var bearHunt = t.DisplayInstance > 0
+                ? $"{huntKey} {t.DisplayInstance.ToString(CultureInfo.InvariantCulture)}"
+                : huntKey;
+            var cacheKey = BucketFeedCache.BuildBearCacheKey(_bearHuntMapUrl, bearHunt, t.WorldName);
+            if (_cache.TryGetCachedJson(cacheKey, forceRefresh, out var doc))
+            {
+                using (doc)
+                {
+                    var aligned = doc != null ? ParseAndAlignBearSpawnPoints(doc.RootElement, sPts) : null;
+                    if (aligned is { Count: > 0 })
+                        greens[(t.WorldName, t.DisplayInstance)] = aligned;
+                }
+            }
+        }
+        return greens;
     }
 
     private async Task<IReadOnlyList<AfkSpotPointCoord>> GetZoneSPointsAsync(uint territoryId, CancellationToken token)
@@ -618,7 +790,8 @@ public sealed class NestDirectSpotService : IDisposable
             DateTimeOffset now,
             bool forceRefresh,
             ColdBearBudget bearBudget,
-            CancellationToken token)
+            CancellationToken token,
+            Action<Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>>, HashSet<(string WorldName, uint DisplayInstance)>, int, int, int>? onProgress = null)
     {
         var result = new Dictionary<(string, uint), IReadOnlyList<AfkSpotPointCoord>>();
         if (sPts.Count == 0 || targets.Count == 0)
@@ -633,68 +806,155 @@ public sealed class NestDirectSpotService : IDisposable
 
         var allFromCache = true;
         var bearHits = 0;
+        var nestHits = 0;
+        var crossCheckHits = 0;
         var nestTargets = new List<ParsedTimerRow>();
         var bearMultiKeys = new HashSet<(string, uint)>();
+        var pendingKeys = onProgress != null
+            ? prioritized.Select(t => (t.WorldName, t.DisplayInstance)).ToHashSet()
+            : null;
 
-        if (!string.IsNullOrEmpty(_bearHuntMapUrl))
+        void EmitProgress()
         {
-            var bearTasks = new List<(ParsedTimerRow Target, Task<BearHuntMapFetchResult> Task)>();
-            foreach (var t in prioritized)
-            {
-                var bearHunt = t.DisplayInstance > 0
-                    ? $"{huntKey} {t.DisplayInstance.ToString(CultureInfo.InvariantCulture)}"
-                    : huntKey;
+            if (onProgress == null || pendingKeys == null) return;
+            onProgress(
+                new Dictionary<(string, uint), IReadOnlyList<AfkSpotPointCoord>>(result),
+                new HashSet<(string, uint)>(pendingKeys),
+                bearHits, nestHits, crossCheckHits);
+        }
 
-                var hasCached = _cache.HasFreshBearCache(_bearHuntMapUrl, bearHunt, t.WorldName, forceRefresh);
-                if (hasCached || (!_cache.IsBearPaused && bearBudget.TryConsume()))
+        void HandleBearResult(ParsedTimerRow t, BearHuntMapFetchResult res)
+        {
+            allFromCache &= res.FromCache;
+            using (res.Doc)
+            {
+                var aligned = res.Doc != null ? ParseAndAlignBearSpawnPoints(res.Doc.RootElement, sPts) : null;
+                var key = (t.WorldName, t.DisplayInstance);
+                if (aligned is { Count: > 0 })
                 {
-                    bearTasks.Add((t, _cache.PostBearHuntMapAsync(_bearHuntMapUrl, bearHunt, t.WorldName, forceRefresh, token)));
+                    result[key] = aligned;
+                    bearHits++;
+                    pendingKeys?.Remove(key);
+                    // Only cross-check Nest when Bear still has >= 2 candidate points (zero extra Nest load on locked single-point worlds).
+                    if (aligned.Count >= 2 && t.AnchorAt.HasValue)
+                    {
+                        bearMultiKeys.Add(key);
+                        nestTargets.Add(t);
+                    }
                 }
                 else
                 {
                     nestTargets.Add(t);
                 }
             }
+        }
 
-            if (bearTasks.Count > 0)
+        if (!string.IsNullOrEmpty(_bearHuntMapUrl))
+        {
+            if (onProgress != null)
             {
-                await Task.WhenAll(bearTasks.Select(x => x.Task)).ConfigureAwait(false);
-                foreach (var (t, task) in bearTasks)
+                // Progressive mode: resolve all fresh Bear cache hits first (0 network I/O),
+                // immediately emit the timer snapshot + cached green points, then gently fetch cold worlds one by one.
+                var coldBearQueue = new List<(ParsedTimerRow Target, string BearHunt)>();
+                foreach (var t in prioritized)
                 {
-                    var res = await task.ConfigureAwait(false);
-                    allFromCache &= res.FromCache;
-                    using (res.Doc)
+                    var bearHunt = t.DisplayInstance > 0
+                        ? $"{huntKey} {t.DisplayInstance.ToString(CultureInfo.InvariantCulture)}"
+                        : huntKey;
+                    if (_cache.HasFreshBearCache(_bearHuntMapUrl, bearHunt, t.WorldName, forceRefresh))
                     {
-                        var aligned = res.Doc != null ? ParseAndAlignBearSpawnPoints(res.Doc.RootElement, sPts) : null;
-                        if (aligned is { Count: > 0 })
-                        {
-                            var key = (t.WorldName, t.DisplayInstance);
-                            result[key] = aligned;
-                            bearHits++;
-                            // Only cross-check Nest when Bear still has >= 2 candidate points (zero extra Nest load on locked single-point worlds).
-                            if (aligned.Count >= 2 && t.AnchorAt.HasValue)
-                            {
-                                bearMultiKeys.Add(key);
-                                nestTargets.Add(t);
-                            }
-                        }
-                        else
-                        {
-                            nestTargets.Add(t);
-                        }
+                        var cachedRes = await _cache.PostBearHuntMapAsync(_bearHuntMapUrl, bearHunt, t.WorldName, forceRefresh, token).ConfigureAwait(false);
+                        HandleBearResult(t, cachedRes);
+                    }
+                    else
+                    {
+                        coldBearQueue.Add((t, bearHunt));
                     }
                 }
+
+                // Only emit early stage-1 snapshot when there is actually cold network work left to do.
+                var hasColdWork = coldBearQueue.Count > 0 || nestTargets.Count > 0;
+                if (hasColdWork)
+                    EmitProgress();
+
+                foreach (var (t, bearHunt) in coldBearQueue)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!_cache.IsBearPaused && bearBudget.TryConsume())
+                    {
+                        var res = await _cache.PostBearHuntMapAsync(_bearHuntMapUrl, bearHunt, t.WorldName, forceRefresh, token).ConfigureAwait(false);
+                        HandleBearResult(t, res);
+                        EmitProgress();
+                    }
+                    else
+                    {
+                        nestTargets.Add(t);
+                    }
+                }
+            }
+            else
+            {
+                var bearTasks = new List<(ParsedTimerRow Target, Task<BearHuntMapFetchResult> Task)>();
+                Task<(JsonDocument? Doc, bool FromCache)>? liveSnapTask = null;
+                foreach (var t in prioritized)
+                {
+                    var bearHunt = t.DisplayInstance > 0
+                        ? $"{huntKey} {t.DisplayInstance.ToString(CultureInfo.InvariantCulture)}"
+                        : huntKey;
+
+                    var hasCached = _cache.HasFreshBearCache(_bearHuntMapUrl, bearHunt, t.WorldName, forceRefresh);
+                    if (hasCached || (!_cache.IsBearPaused && bearBudget.TryConsume()))
+                    {
+                        bearTasks.Add((t, _cache.PostBearHuntMapAsync(_bearHuntMapUrl, bearHunt, t.WorldName, forceRefresh, token)));
+                    }
+                    else
+                    {
+                        nestTargets.Add(t);
+                    }
+                }
+
+                // Only prefetch lightweight Nest snapshot (~0.5 KB) in parallel with Bear calls when we already know Nest fallback is needed.
+                if (nestTargets.Count > 0)
+                    liveSnapTask = _cache.GetJsonOptionalAsync($"{_baseUrl}/api/hunts/snapshot?all_worlds=1&type=hunt", forceRefresh, token);
+
+                if (bearTasks.Count > 0)
+                {
+                    await Task.WhenAll(bearTasks.Select(x => x.Task)).ConfigureAwait(false);
+                    foreach (var (t, task) in bearTasks)
+                        HandleBearResult(t, await task.ConfigureAwait(false));
+                }
+
+                if (nestTargets.Count > 0)
+                {
+                    var (liveSnapDoc, liveCached) = liveSnapTask != null
+                        ? await liveSnapTask.ConfigureAwait(false)
+                        : await _cache.GetJsonOptionalAsync($"{_baseUrl}/api/hunts/snapshot?all_worlds=1&type=hunt", forceRefresh, token).ConfigureAwait(false);
+                    allFromCache &= liveCached;
+                    IReadOnlyList<ParsedObservation> liveObs;
+                    using (liveSnapDoc)
+                    {
+                        liveObs = liveSnapDoc != null ? ParseObservations(liveSnapDoc.RootElement, territoryId) : [];
+                    }
+
+                    var (nestGreens, histCached) = await ComputeGreenPointsFromNestAsync(
+                        territoryId, sPts, nestTargets, liveObs, forceRefresh, token).ConfigureAwait(false);
+                    allFromCache &= histCached;
+                    ApplyNestGreens(nestGreens);
+                }
+
+                return (result, allFromCache, bearHits, nestHits, crossCheckHits);
             }
         }
         else
         {
             nestTargets.AddRange(prioritized);
+            if (onProgress != null && nestTargets.Count > 0)
+                EmitProgress();
         }
 
-        var nestHits = 0;
-        var crossCheckHits = 0;
         if (nestTargets.Count > 0)
         {
+            token.ThrowIfCancellationRequested();
             var (liveSnapDoc, liveCached) = await _cache.GetJsonOptionalAsync($"{_baseUrl}/api/hunts/snapshot?all_worlds=1&type=hunt", forceRefresh, token).ConfigureAwait(false);
             allFromCache &= liveCached;
             IReadOnlyList<ParsedObservation> liveObs;
@@ -703,9 +963,34 @@ public sealed class NestDirectSpotService : IDisposable
                 liveObs = liveSnapDoc != null ? ParseObservations(liveSnapDoc.RootElement, territoryId) : [];
             }
 
-            var (nestGreens, histCached) = await ComputeGreenPointsFromNestAsync(
-                territoryId, sPts, nestTargets, liveObs, forceRefresh, token).ConfigureAwait(false);
-            allFromCache &= histCached;
+            if (onProgress != null)
+            {
+                foreach (var dcGroup in nestTargets.GroupBy(t => t.DataCenter))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var dcList = dcGroup.ToList();
+                    var (nestGreens, histCached) = await ComputeGreenPointsFromNestAsync(
+                        territoryId, sPts, dcList, liveObs, forceRefresh, token).ConfigureAwait(false);
+                    allFromCache &= histCached;
+                    ApplyNestGreens(nestGreens);
+                    foreach (var t in dcList)
+                        pendingKeys?.Remove((t.WorldName, t.DisplayInstance));
+                    EmitProgress();
+                }
+            }
+            else
+            {
+                var (nestGreens, histCached) = await ComputeGreenPointsFromNestAsync(
+                    territoryId, sPts, nestTargets, liveObs, forceRefresh, token).ConfigureAwait(false);
+                allFromCache &= histCached;
+                ApplyNestGreens(nestGreens);
+            }
+        }
+
+        return (result, allFromCache, bearHits, nestHits, crossCheckHits);
+
+        void ApplyNestGreens(Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> nestGreens)
+        {
             foreach (var kv in nestGreens)
             {
                 if (kv.Value.Count == 0) continue;
@@ -723,8 +1008,6 @@ public sealed class NestDirectSpotService : IDisposable
                 }
             }
         }
-
-        return (result, allFromCache, bearHits, nestHits, crossCheckHits);
     }
 
     /// <summary>
@@ -821,9 +1104,11 @@ public sealed class NestDirectSpotService : IDisposable
         return best;
     }
 
-    private static string FormatSourceSummary(int bearHits, int nestHits, int totalTargets, int crossCheckHits = 0)
+    private static string FormatSourceSummary(int bearHits, int nestHits, int totalTargets, int crossCheckHits = 0, bool pointsLoading = false, int resolvedCount = 0)
     {
-        if (totalTargets <= 0) return "熊站优先 · 5分钟缓存";
+        if (pointsLoading && totalTargets > 0)
+            return $"后台排点中 {Math.Min(resolvedCount, totalTargets)}/{totalTargets}";
+        if (totalTargets <= 0) return "熊站优先 · 15分钟缓存";
         if (bearHits > 0 && nestHits == 0)
             return crossCheckHits > 0
                 ? $"熊站直连 {bearHits}/{totalTargets}（雀巢合验 {crossCheckHits}）"
@@ -833,7 +1118,7 @@ public sealed class NestDirectSpotService : IDisposable
                 ? $"熊站 {bearHits}（合验 {crossCheckHits}）+ 雀巢 {nestHits}"
                 : $"熊站 {bearHits} + 雀巢 {nestHits}";
         if (nestHits > 0) return $"雀巢补全 {nestHits}/{totalTargets}";
-        return "熊站优先 · 5分钟缓存";
+        return "熊站优先 · 15分钟缓存";
     }
 
     private async Task<(Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> Greens, bool AllCached)>

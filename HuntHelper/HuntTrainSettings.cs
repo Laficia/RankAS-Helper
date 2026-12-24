@@ -40,6 +40,7 @@ public class HuntTrainSettings
         public bool HuntTrainShowMissingRoster { get; set; } = false;
         public bool STrainLeaderEnabled { get; set; } = false;
         public bool ATrainAutoBroadcast { get; set; } = false;
+        public bool ATrainAutoTeleportOnZoneClear { get; set; } = false;
         public bool EnableTrafficMacro { get; set; } = false;
         public bool ClickCoordOpensMap { get; set; } = true;
         // Session-only: never persist or auto-open the quick bar on game/plugin restart.
@@ -52,6 +53,7 @@ public class HuntTrainSettings
         public bool QuickBarCollapsed { get; set; } = false;
         [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<string> QuickBarMacroIds { get; set; } = new();
+        public bool QuickBarMacrosSeeded { get; set; } = false;
         [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public HashSet<uint> ManuallyOrderedWorlds { get; set; } = new();
         public Dictionary<uint, List<uint>> HuntTrainVersionTabOrders { get; set; } = new();

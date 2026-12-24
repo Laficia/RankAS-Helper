@@ -106,14 +106,14 @@ internal static class CoveragePatrolChecks
         session.Tick(now + 100);
         Check(host.FerryBoardings == 1 && !host.Navigating && session.State == PatrolState.Teleporting);
         session.Tick(now + 600);
-        Check(session.State == PatrolState.Teleporting && session.CompletedPoints == 2 && host.FerryBoardings == 1);
+        Check(session.State == PatrolState.Teleporting && session.CompletedPoints == 1 && host.FerryBoardings == 1);
         host.Context = host.Context with { Ready = false };
         session.Tick(now + 1000);
         host.Context = host.Context with { Ready = true, Position = new(562.32f, .94f, 841.25f) };
         session.Tick(now + 1100);
-        Check(session.State == PatrolState.Scanning && session.CompletedPoints == 2);
+        Check(session.State == PatrolState.Scanning && session.CompletedPoints == 1);
         now = Until(session, () => host.Moves == 1, now + 1200);
-        Check(session.CompletedPoints == 3 && session.PointIndex is 2 or 7);
+        Check(session.CompletedPoints == 2 && session.PointIndex is 2 or 7);
         while (session.PointIndex is 2 or 3 or 7 && host.Moves < 4)
         {
             host.Context = host.Context with { Position = host.Target };
@@ -122,7 +122,7 @@ internal static class CoveragePatrolChecks
         }
         var snapshot = session.GetDRPreview(host.Context);
         Check(session.PointIndex == 6 && host.Teleports == 0);
-        Check(snapshot is not null && new[] { 2, 3, 4, 5, 7 }.All(index => snapshot.Points[index].Covered));
+        Check(snapshot is not null && new[] { 2, 3, 5, 7 }.All(index => snapshot.Points[index].Covered));
         session.Stop();
         Check(!host.Navigating && host.Ends == 1);
     }
@@ -137,7 +137,7 @@ internal static class CoveragePatrolChecks
         var (_, session) = Start(route, host: host);
         var now = Until(session, () => host.Sweeps == 1);
         var preview = session.GetDRPreview(host.Context)!;
-        Check(new[] { 4, 5 }.All(index => preview.Points[index].Covered) && session.CompletedPoints == 2);
+        Check(preview.Points[5].Covered && session.CompletedPoints == 1);
         Check(host.Target.X < crystal.X && host.Target.Z > crystal.Z && host.Target.Y > crystal.Y);
         Check(Vector3.Distance(crystal, host.Target) < 125 &&
             DRCoveragePlanner.DistanceSquared(host.Target, new(-349, -170, -379)) <= 390 * 390);
@@ -174,7 +174,7 @@ internal static class CoveragePatrolChecks
         var (_, session) = Start(route, host: host);
         var boarded = Until(session, () => host.FerryBoardings == 1);
         session.Tick(boarded + 18000);
-        Check(session.Active && session.State == PatrolState.Scanning && session.CompletedPoints == 2);
+        Check(session.Active && session.State == PatrolState.Scanning && session.CompletedPoints == 0);
         Until(session, () => host.Moves > 0, boarded + 18100, boarded + 30000);
         Check(host.FerryBoardings == 1 && session.PointIndex is not (2 or 3 or 7));
         session.Stop();
@@ -266,29 +266,29 @@ internal static class CoveragePatrolChecks
     }
     private static void ObserveMultiple()
     {
-        var (host, session) = Start(Route(100, 250, 399));
-        session.Tick(0); session.Tick(100); session.Tick(249);
+        var (host, session) = Start(Route(100, 150, 199));
+        session.Tick(0); session.Tick(100); session.Tick(799);
         Check(session.CompletedPoints == 0 && session.Active && host.Moves == 0);
-        Until(session, () => !session.Active, 250);
+        Until(session, () => !session.Active, 800);
         Check(session.State == PatrolState.Completed && session.FoundA == 0 && host.Moves == 0 && host.ScannedWorlds.Count > 0);
         Check(host.Begins == 1 && host.Ends == 1, "Normal completion did not restore DR display settings exactly once");
     }
     private static void ObserveStability()
     {
-        var (host, session) = Start(Route(100, 250));
+        var (host, session) = Start(Route(100, 150));
         var observing = Until(session, () => session.State == PatrolState.Scanning);
         session.Tick(observing + 100);
         host.Context = host.Context with { Position = new(2, 0, 0) };
-        session.Tick(observing + 150); session.Tick(observing + 399);
+        session.Tick(observing + 150); session.Tick(observing + 949);
         Check(session.Active && session.CompletedPoints == 0, "Moved player was treated as a stable observation");
-        Until(session, () => !session.Active, observing + 400);
+        Until(session, () => !session.Active, observing + 950);
         Check(session.State == PatrolState.Completed && host.Moves == 0);
     }
     private static void NearbyObservation()
     {
         var (host, session) = Start();
         var now = Until(session, () => host.Moves > 0);
-        Check(host.Target.X < 650 && host.Target.X > 0, "Coverage mode still flew to the monster's exact spawn coordinates");
+        Check(host.Target.X < 680 && host.Target.X > 0, "Coverage mode still flew to the monster's exact spawn coordinates");
         Check(session.CompletedPoints == 0 && session.FoundA == 0);
         host.Context = host.Context with { Position = host.Target };
         session.Tick(now + 100);
@@ -465,7 +465,7 @@ internal static class CoveragePatrolChecks
         options.RouteMode = PatrolRouteMode.Preset; options.RankA = false;
         route.Points[0].Position = new(9000, 0, 0); route.Points.Clear();
         Until(session, () => host.Moves > 0);
-        Check(session.RouteMode == PatrolRouteMode.DRCoverage && host.Target.X < 650 && session.CurrentRoute!.Points.Count == 2);
+        Check(session.RouteMode == PatrolRouteMode.DRCoverage && host.Target.X < 680 && session.CurrentRoute!.Points.Count == 2);
         session.Stop(); Check(host.Ends == 1);
     }
     private static void UnknownWorld()

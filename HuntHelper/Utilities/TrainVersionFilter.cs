@@ -236,4 +236,63 @@ public sealed class TrainVersionFilter
         }
         return -1;
     }
+
+    /// <summary>
+    /// Finds the first living hunt mob in the next world following <paramref name="currentWorldId"/>
+    /// according to <paramref name="orderedAllMobs"/>'s world order (wrapping around, never returning the current world).
+    /// Prefers a match for <paramref name="preferredPredicate"/> before falling back to any living mob in another world.
+    /// </summary>
+    public static HuntTrainMob? FindNextWorldFirstLiving(
+        IReadOnlyList<HuntTrainMob> orderedAllMobs,
+        uint currentWorldId,
+        Func<HuntTrainMob, bool>? preferredPredicate = null)
+    {
+        if (orderedAllMobs.Count == 0) return null;
+
+        var worlds = new List<uint>();
+        for (var i = 0; i < orderedAllMobs.Count; i++)
+        {
+            var wId = orderedAllMobs[i].WorldID;
+            if (wId != 0 && !worlds.Contains(wId)) worlds.Add(wId);
+        }
+        if (worlds.Count == 0) return null;
+
+        var startIdx = worlds.IndexOf(currentWorldId);
+        var candidates = new List<uint>();
+        if (startIdx >= 0)
+        {
+            for (var step = 1; step < worlds.Count; step++)
+                candidates.Add(worlds[(startIdx + step) % worlds.Count]);
+        }
+        else
+        {
+            candidates.AddRange(worlds);
+        }
+        if (candidates.Count == 0) return null;
+
+        if (preferredPredicate != null)
+        {
+            foreach (var wId in candidates)
+            {
+                for (var i = 0; i < orderedAllMobs.Count; i++)
+                {
+                    var m = orderedAllMobs[i];
+                    if (m.WorldID == wId && !m.Dead && preferredPredicate(m))
+                        return m;
+                }
+            }
+        }
+
+        foreach (var wId in candidates)
+        {
+            for (var i = 0; i < orderedAllMobs.Count; i++)
+            {
+                var m = orderedAllMobs[i];
+                if (m.WorldID == wId && !m.Dead)
+                    return m;
+            }
+        }
+
+        return null;
+    }
 }

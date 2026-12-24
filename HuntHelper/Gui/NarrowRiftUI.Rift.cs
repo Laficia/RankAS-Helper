@@ -21,6 +21,8 @@ internal sealed partial class NarrowRiftUI
     private RiftSortMode _riftSortMode = RiftSortMode.ProgressDesc;
     private bool _riftCoolingExpanded = true;
     private NarrowRiftBucketSnapshot? _riftSnapshot;
+    private NarrowRiftBucketSnapshot? _riftPendingSnapshot;
+    private long _riftReqGen;
     private Task<NarrowRiftBucketSnapshot>? _riftTask;
     private CancellationTokenSource? _riftCts;
     private string _riftError = "";
@@ -53,11 +55,18 @@ internal sealed partial class NarrowRiftUI
         _riftError = "";
         var token = _riftCts.Token;
         var dc = group;
-        _riftTask = Task.Run(() => riftBucket.FetchAsync(dc, forceRefresh, token), token);
+        var gen = Interlocked.Increment(ref _riftReqGen);
+        _riftTask = Task.Run(() => riftBucket.FetchProgressiveAsync(dc, forceRefresh, snap =>
+        {
+            if (Volatile.Read(ref _riftReqGen) == gen && !token.IsCancellationRequested)
+                Interlocked.Exchange(ref _riftPendingSnapshot, snap);
+        }, token), token);
     }
 
     private void CancelRiftRequest()
     {
+        Interlocked.Increment(ref _riftReqGen);
+        Interlocked.Exchange(ref _riftPendingSnapshot, null);
         if (_riftCts == null) return;
         try { _riftCts.Cancel(); } catch { }
         _riftCts.Dispose();
@@ -67,6 +76,14 @@ internal sealed partial class NarrowRiftUI
 
     private void PollRiftTask()
     {
+        var partial = Interlocked.Exchange(ref _riftPendingSnapshot, null);
+        if (partial != null)
+        {
+            _riftSnapshot = partial;
+            _riftError = "";
+            RebuildRiftOrderFromSnapshot();
+        }
+
         if (_riftTask is not { IsCompleted: true } task) return;
         _riftTask = null;
         try
@@ -227,8 +244,8 @@ internal sealed partial class NarrowRiftUI
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(cooldown > 0
-                ? $"刚刚已同步，{cooldown} 秒后可再次手动刷新（5 分钟内自动复用熊站/雀巢共享缓存）"
-                : "熊站优先，单点不再查雀巢；超限或仍剩多点时自动结合雀巢取交集，三模块共享 5 分钟缓存");
+                ? $"刚刚已同步，{cooldown} 秒后可再次手动刷新（15 分钟内复用缓存，抓到死亡才自动清除）"
+                : "先秒出计时列表，再于后台温和补齐绿点；三模块共享 15 分钟缓存，抓到死亡才清除");
 
         if (stamp.Length > 0)
         {
@@ -263,7 +280,7 @@ internal sealed partial class NarrowRiftUI
             ImGui.PushStyleColor(ImGuiCol.Border, CardBorderColor);
             if (ImGui.BeginChild("##RiftLoadingBox", new Vector2(-1, bodyHeight), true))
             {
-                var msg = loading ? "正在拉取狭缝排点（熊站优先 · 多点自动合验雀巢 · 5 分钟共享缓存）…" : "点击右上角「刷新」加载狭缝点位";
+                var msg = loading ? "正在拉取狭缝计时列表（15 分钟缓存 · 抓到死亡才清除）…" : "点击右上角「刷新」加载狭缝点位";
                 var a = ImGui.GetContentRegionAvail();
                 ImGui.SetCursorPos(new Vector2(MathF.Max(12f, (a.X - ImGui.CalcTextSize(msg).X) * 0.5f), a.Y * 0.44f));
                 ImGui.TextUnformatted(msg);
@@ -313,17 +330,20 @@ internal sealed partial class NarrowRiftUI
 
         var cy = pos.Y + (bh - ImGui.GetTextLineHeight()) * 0.5f;
         var x = pos.X + 14f * scale;
-        var lbl = loading ? "正在同步" : (string.IsNullOrEmpty(snap?.SourceSummary) ? "熊站优先" : snap.SourceSummary);
+        var lbl = !string.IsNullOrEmpty(snap?.SourceSummary)
+            ? snap.SourceSummary
+            : (loading ? "正在同步计时" : "熊站优先");
         draw.AddText(new Vector2(x, cy), ImGui.GetColorU32(accent), lbl);
         x += ImGui.CalcTextSize(lbl).X + 10f * scale;
 
+        var pendingNote = snap != null && snap.PendingPointList.Count > 0 ? $" · 待排 {snap.PendingPointList.Count} 服" : "";
         var mainText = snap == null
             ? "等待加载狭缝实时排点…"
-            : $"{snap.DcScope} {snap.TotalWorlds} 服 · {snap.TotalForced + snap.TotalOpen} 服已进闸 · {snap.OpenStops.Count} 个可踩候选点（{snap.CoolingWorlds.Count} 服冷却中）";
+            : $"{snap.DcScope} {snap.TotalWorlds} 服 · {snap.TotalForced + snap.TotalOpen} 服已进闸 · {snap.OpenStops.Count} 个可踩候选点{pendingNote}（{snap.CoolingWorlds.Count} 服冷却中）";
         var mainCol = IsLightTheme ? new Vector4(0.14f, 0.14f, 0.16f, 1f) : Vector4.One;
         draw.AddText(new Vector2(x, cy), ImGui.GetColorU32(mainCol), mainText);
 
-        const string cacheHint = "5分钟缓存 · 双边限流保护";
+        const string cacheHint = "15分钟缓存 · 死亡自动失效";
         var hintW = ImGui.CalcTextSize(cacheHint).X;
         if (pos.X + availW - hintW - 12f * scale > x + ImGui.CalcTextSize(mainText).X + 14f * scale)
         {
@@ -357,13 +377,17 @@ internal sealed partial class NarrowRiftUI
             : 0f;
         var mainBudget = MathF.Max(110f * scale, sectionHeight - coolingReserve - (hasCooling ? 6f * scale : 0f));
 
-        TrainTheme.DrawSectionHeader($"可踩车序 ({_riftVisible.Count})", scale,
-            _riftVisible.Count > 0 ? "长按行拖动 · 点「服务器」按熊站排 · 点「触发进度」按概率排" : "");
+        var pendingList = snap.PendingPointList;
+        var totalShown = _riftVisible.Count + pendingList.Count;
+        var headerSuffix = pendingList.Count > 0
+            ? $"后台正在温和补齐 {pendingList.Count} 服排点…"
+            : (_riftVisible.Count > 0 ? "长按行拖动 · 点「服务器」按熊站排 · 点「触发进度」按概率排" : "");
+        TrainTheme.DrawSectionHeader($"可踩车序 ({totalShown})", scale, headerSuffix);
 
         var footerBarH = ImGui.GetFrameHeight() + 6f * scale;
         var tableHeight = MathF.Max(76f * scale, mainBudget - ImGui.GetTextLineHeightWithSpacing() - footerBarH);
 
-        if (_riftVisible.Count == 0)
+        if (totalShown == 0)
         {
             ImGui.PushStyleColor(ImGuiCol.ChildBg, CardBgColor);
             ImGui.PushStyleColor(ImGuiCol.Border, CardBorderColor);
@@ -491,6 +515,41 @@ internal sealed partial class NarrowRiftUI
                     ImGui.PopID();
                 }
 
+                for (int i = 0; i < pendingList.Count; i++)
+                {
+                    var pw = pendingList[i];
+                    ImGui.TableNextRow(ImGuiTableRowFlags.None, rowHeight);
+                    ImGui.TableSetColumnIndex(0);
+                    if (!ImGui.IsRectVisible(new Vector2(1, rowHeight))) continue;
+
+                    ImGui.PushID($"RiftPend_{pw.WorldName}_{pw.Instance}");
+                    var forced = pw.Stage == RiftBucketStage.Forced;
+                    var rowStripe = ProgressColor(pw.Percent, forced);
+                    var cellPos = ImGui.GetCursorScreenPos();
+                    ImGui.GetWindowDrawList().AddRectFilled(
+                        new Vector2(cellPos.X - ImGui.GetStyle().CellPadding.X + 1f, cellPos.Y + 3f * scale),
+                        new Vector2(cellPos.X - ImGui.GetStyle().CellPadding.X + 4f * scale, cellPos.Y + rowHeight - 3f * scale),
+                        ImGui.GetColorU32(rowStripe), 1.5f * scale);
+                    DrawBadge(AfkSpotClient.DcShortBadge(pw.DataCenter), DcBadgeColor(pw.DataCenter), Vector4.One, scale);
+                    ImGui.SameLine(0, 5f * scale);
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextUnformatted($"{_riftVisible.Count + i + 1}. {FormatWorldLine(pw.WorldName, pw.Instance)}");
+
+                    ImGui.TableSetColumnIndex(1);
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextDisabled("排点中…");
+
+                    ImGui.TableSetColumnIndex(2);
+                    DrawProgressPill(pw.Tag, pw.Percent / 100f, rowStripe, progColW - 6f * scale, scale);
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip($"{pw.DataCenter} · {FormatWorldLine(pw.WorldName, pw.Instance)}\n{pw.Tag} · {pw.Detail}\n正在后台低频补齐绿点…");
+
+                    ImGui.TableSetColumnIndex(3);
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextDisabled("等待排点");
+                    ImGui.PopID();
+                }
+
                 if (routeDrag.FinishDrop(ImGui.GetFontSize() / 16f) is { } drop)
                 {
                     var fromIdx = _riftCustomOrder.IndexOf(drop.Source.RowKey);
@@ -571,6 +630,14 @@ internal sealed partial class NarrowRiftUI
     {
         if (ImGui.BeginChild("##RiftMapListCol", new Vector2(-1, bodyHeight), false))
         {
+            if (snap.PendingPointList.Count > 0)
+            {
+                var pItems = string.Join(" · ", snap.PendingPointList.Select(p => FormatWorldLine(p.WorldName, p.Instance)));
+                DrawMultiPointStrip($"后台温和排点中（剩余 {snap.PendingPointList.Count} 服）：{pItems}",
+                    "计时列表已秒出，正在按低频礼貌限制逐服补齐绿点（关窗即停）", scale);
+                ImGui.Spacing();
+            }
+
             if (snap.MultiPointWorlds.Count > 0)
             {
                 var items = string.Join(" · ", snap.MultiPointWorlds.Select(m => $"{FormatWorldLine(m.WorldName, m.Instance)}({m.GreenPoints.Count}点)"));
@@ -585,7 +652,7 @@ internal sealed partial class NarrowRiftUI
             {
                 DrawRiftMergedPointCards(snap, now, scale);
             }
-            else
+            else if (snap.PendingPointList.Count == 0)
             {
                 if (BeginAutoHeightCard("##RiftMapEmpty", scale, topAccent: CoolingAccentColor))
                 {

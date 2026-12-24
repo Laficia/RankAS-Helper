@@ -58,10 +58,13 @@ public sealed record AfkSpotZoneBlock(
     int ForcedWorldCount,
     int SoonWorldCount,
     IReadOnlyList<AfkSpotNearestPreview>? CoolingWorlds = null,
-    IReadOnlyList<AfkSpotWorldEntry>? UnmappedOpenWorlds = null)
+    IReadOnlyList<AfkSpotWorldEntry>? UnmappedOpenWorlds = null,
+    IReadOnlyList<AfkSpotWorldEntry>? PendingPointWorlds = null,
+    bool PointsLoading = false)
 {
     public IReadOnlyList<AfkSpotNearestPreview> CoolingList => CoolingWorlds ?? Array.Empty<AfkSpotNearestPreview>();
     public IReadOnlyList<AfkSpotWorldEntry> UnmappedOpenList => UnmappedOpenWorlds ?? Array.Empty<AfkSpotWorldEntry>();
+    public IReadOnlyList<AfkSpotWorldEntry> PendingPointList => PendingPointWorlds ?? Array.Empty<AfkSpotWorldEntry>();
 }
 
 public sealed record AfkSpotNearestPreview(
@@ -83,7 +86,7 @@ public sealed record AfkSpotSnapshot(
 
 /// <summary>
 /// Bear-first, Nest-fallback client for CN AFK S-rank spawn points (Ihnuxokiy / Burfurlur / Aglaope).
-/// Shares the 5-minute BucketFeedCache with polite rate-limit protection for both upstream services.
+/// Shares the 15-minute BucketFeedCache with polite rate-limit protection for both upstream services.
 /// </summary>
 public sealed class AfkSpotClient : IDisposable
 {
@@ -149,7 +152,12 @@ public sealed class AfkSpotClient : IDisposable
         FetchAsync(dcFilter, includeSoon, forceRefresh: false, token);
 
     public Task<AfkSpotSnapshot> FetchAsync(string dcFilter, bool includeSoon, bool forceRefresh, CancellationToken token) =>
-        _direct.FetchAfkAsync(dcFilter, includeSoon, forceRefresh, token);
+        _direct.FetchAfkAsync(dcFilter, includeSoon, forceRefresh, token, activeHuntKey: null, onProgress: null);
+
+    public Task<AfkSpotSnapshot> FetchProgressiveAsync(
+        string dcFilter, bool includeSoon, bool forceRefresh, string? activeHuntKey,
+        Action<AfkSpotSnapshot> onProgress, CancellationToken token) =>
+        _direct.FetchAfkAsync(dcFilter, includeSoon, forceRefresh, token, activeHuntKey, onProgress);
 
     public void Dispose()
     {

@@ -4,7 +4,7 @@ using HuntHelper.Managers.Automation;
 internal static class DRPathPatrolChecks
 {
     internal static readonly (string Name, Action Run)[] Tests = [
-        ("DR waits for the asynchronous path and truncates at the first node within 300m", TruncatedPath),
+        ("DR waits for the asynchronous path and truncates at the first node within 150m", TruncatedPath),
         ("DR retries a cancelled route outside observation range", CancelRetry),
         ("DR observes after native cancellation inside the anchor range", CancelObserve),
         ("DR retries null paths paths missing the anchor and 15-second calculations", InvalidPathRetry),
@@ -47,7 +47,7 @@ internal static class DRPathPatrolChecks
         var (h, s, t) = Start();
         s.Tick(t + 100); Check(h.Follows == 0 && s.Active && h.LegacyMoves == 0);
         h.CoveragePathPending = false; s.Tick(t + 200);
-        Check(h.Follows == 1 && h.Followed.SequenceEqual(new Vector3[] { new(50, 7, 0), new(400, 9, 0) }));
+        Check(h.Follows == 1 && h.Followed.SequenceEqual(new Vector3[] { new(50, 7, 0), new(560, 9, 0) }));
         Check(s.State == PatrolState.Moving && h.LegacyMoves == 0); s.Stop();
     }
     private static void CancelRetry()
@@ -60,7 +60,7 @@ internal static class DRPathPatrolChecks
     private static void CancelObserve()
     {
         var (h, s, t) = Start(); h.CoveragePathPending = false; s.Tick(t += 100);
-        h.Context = h.Context with { Position = new(400, 0, 0) };
+        h.Context = h.Context with { Position = new(560, 0, 0) };
         h.Navigating = false; h.NavigationInterrupted = true; s.Tick(t += 100);
         Check(s.Active && s.State == PatrolState.Scanning && h.Requests == 1); s.Stop();
     }
@@ -191,7 +191,7 @@ internal static class DRPathPatrolChecks
         h.Context = h.Context with { Position = goal };
         s.Tick(t += 250);
         Check(s.State == PatrolState.Scanning && s.CompletedPoints == 0);
-        s.Tick(t + 500);
+        s.Tick(t + 800);
         Check(s.State == PatrolState.Completed && h.Ends == 1);
     }
     private static void DetourLimit()
@@ -295,16 +295,16 @@ internal static class DRPathPatrolChecks
     private static void HorizontalObservation()
     {
         var h = new Host(); var patrol = new DRCoveragePatrol(h, Route(100), Options(), h.Context, 0);
-        patrol.Tick(h.Context with { Position = new(0, 20, 0) }, 250);
+        patrol.Tick(h.Context with { Position = new(0, 20, 0) }, 800);
         Check(patrol.Finished && h.Requests == 0);
     }
     private static void GridWait()
     {
         var h = new Host { CoverageNavigationReady = false };
         var patrol = new DRCoveragePatrol(h, Route(100), Options(), h.Context, 0);
-        patrol.Tick(h.Context, 250); patrol.Tick(h.Context, 1000);
+        patrol.Tick(h.Context, 800); patrol.Tick(h.Context, 1000);
         Check(!patrol.Finished && patrol.CoveredCount == 0 && h.Requests == 0);
-        h.CoverageNavigationReady = true; patrol.Tick(h.Context, 1250); Check(patrol.Finished);
+        h.CoverageNavigationReady = true; patrol.Tick(h.Context, 1800); Check(patrol.Finished);
     }
 
     private static void PlanningBatches()
@@ -316,8 +316,8 @@ internal static class DRPathPatrolChecks
         var best = DRCoveragePlanner.Plan(host.Context.Position, points, Enumerable.Range(0, points.Length).ToArray(), [], p => p)
             .OfType<DRCoveragePlan>().OrderBy(p => p.Score).ThenByDescending(p => p.Coverage).First();
         var patrol = new DRCoveragePatrol(host, route, Options(), host.Context, 0);
-        patrol.Tick(host.Context, 250);
-        patrol.Tick(host.Context, 500);
+        patrol.Tick(host.Context, 800);
+        patrol.Tick(host.Context, 1050);
         Check(patrol.IsPlanning && host.CoverageResolutions is > 0 and <= 8 && host.Requests == 0);
         for (var frame = 0; patrol.IsPlanning && frame < 100; frame++)
         {
@@ -345,7 +345,7 @@ internal static class DRPathPatrolChecks
         public bool RejectVoxels;
         public List<string> Issues = [];
         public Vector3 RequestedDestination;
-        public List<Vector3>? Result = [new(50, 7, 0), new(400, 9, 0), new(650, 11, 0), new(700, 12, 0)];
+        public List<Vector3>? Result = [new(50, 7, 0), new(560, 9, 0), new(650, 11, 0), new(700, 12, 0)];
         public List<Vector3> Followed = [];
         public List<uint> ScannedWorlds = [];
         public bool BeginCoveragePath(PatrolRoute route, Vector3 destination)

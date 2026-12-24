@@ -196,19 +196,19 @@ internal static class DRPreviewChecks
     }
     private static void ImmediatePassedCircle()
     {
-        var (host, session) = Start(Route(100, 400, 401, 700)); session.Tick(0);
+        var (host, session) = Start(Route(100, 200, 201, 700)); session.Tick(0);
         var preview = session.GetDRPreview(host.Context)!;
         Check(preview.Points.Select(point => point.Passed).SequenceEqual(new[] { true, true, false, false }));
         Check(preview.Points.All(point => !point.Covered) && session.CompletedPoints == 0 && session.FoundA == 0 && host.Moves == 0,
             "Immediate passed colour completed a scan or invented a discovery");
-        session.Tick(249);
+        session.Tick(799);
         Check(session.GetDRPreview(host.Context)!.Points.All(point => !point.Covered) && session.CompletedPoints == 0);
         session.Stop();
     }
     private static void PassedTargetGroup()
     {
         var (host, session) = Start(); var now = Until(session, () => host.Moves > 0);
-        host.Context = host.Context with { Position = new(320, 0, 0) }; session.Tick(now + 100);
+        host.Context = host.Context with { Position = new(520, 0, 0) }; session.Tick(now + 100);
         var passing = session.GetDRPreview(host.Context)!;
         Check(passing.State == PatrolState.Moving && passing.Points[0] is { Passed: true, Covered: false });
         Check(passing.Points[1] is { Passed: false, Covered: false } && session.CompletedPoints == 0 && session.FoundA == 0);

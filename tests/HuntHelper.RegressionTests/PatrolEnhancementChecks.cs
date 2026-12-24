@@ -26,7 +26,8 @@ internal static class PatrolEnhancementChecks
         ("multi-world grants each world its own single review pass for missing A ranks", MultiWorldRecheckOnce),
         ("DR coverage mode also rechecks incomplete maps once and only once", DRCoverageRecheckOnce),
         ("recorded patrol checks all living points confirms alive marks missing dead and skips other instances", RecordedPatrolMarksMissingWithoutDeleting),
-        ("recorded patrol preserves recording on start, stop and completion and never imports Sonar", RecordedPatrolRecording),
+        ("recorded patrol enables recording to catch missing A ranks while verifying without Sonar preload", RecordedPatrolRecording),
+        ("recorded patrol fills missing A ranks on a map after verifying existing records", RecordedPatrolFillsMissingA),
         ("recorded patrol visits only the starting list across expansions and worlds, even for identical A ranks", RecordedPatrolWorldSnapshot),
         ("recorded patrol never treats an unnumbered instance as a wildcard", RecordedPatrolStrictInstances),
         ("recorded patrol cannot mark missing after interruption, map, world or line changes", RecordedPatrolInterrupted),
@@ -422,7 +423,7 @@ internal static class PatrolEnhancementChecks
         }
         Check(session.State == PatrolState.Completed);
         Check(session.PatrolAlive == 1 && session.PatrolMarkedDead == 2 && session.PatrolChecked == 3);
-        Check(host.RecordingChanges.Count == 0 && !host.Recording, "Checking existing records must not start a new recording");
+        Check(host.RecordingChanges.SequenceEqual([true, false]) && !host.Recording, "Recorded patrol enables recording while active and closes on completion");
         Check(host.Preloaded.Count == 0, "Do not import new Sonar records during recorded patrol");
         Check(host.AliveConfirmed.SequenceEqual(new uint[] { 1001 }));
         Check(host.MarkedDead.Order().SequenceEqual(new uint[] { 1002, 1004 }));
@@ -456,17 +457,53 @@ internal static class PatrolEnhancementChecks
             var host = new Host { Recording = recording };
             Check(!new PatrolSession(host).Start([], RecordedOptions(), 0));
             var session = BeginRecordedScan(host);
-            Check(host.Suppressed && host.Recording == recording && !session.AcceptsSonarA(101, 10, 110, 5));
+            Check(host.Recording && !host.Suppressed && session.AcceptsRecording(101, 10, true) && !session.AcceptsSonarA(101, 10, 110, 5));
             session.Stop();
             session.Tick(5000);
-            Check(!host.Suppressed && host.Results.Count == 0 && host.Recording == recording);
+            Check(!host.Recording && !host.Suppressed && host.Results.Count == 0);
             Check(session.Start([], RecordedOptions(), 6000));
             host.ScanByMap[10] = [new(1001, true, RecordedA.WorldPosition), new(9911, true)];
             session.Tick(6000);
             session.Tick(6100);
             Check(session.State == PatrolState.Completed && host.AliveConfirmed.SequenceEqual([1001u]));
-            Check(!host.Suppressed && host.Recording == recording && host.RecordingChanges.Count == 0 && host.Preloaded.Count == 0);
+            Check(!host.Recording && !host.Suppressed && host.Preloaded.Count == 0);
         }
+    }
+
+    private static void RecordedPatrolFillsMissingA()
+    {
+        var host = new Host();
+        var existingA = new PatrolRecordedTarget(101, 10, 110, 0, 1001, "已有A", "地图10", 7, new(10, 10), new(100, 0, 0));
+        host.PatrolTargets[101] = [existingA];
+        host.RecordedByMap[(101, 10)] = [new PatrolDetection(1001, true, new(100, 0, 0))];
+        // First scan finds only 1001 (dead/missing simulated by no live spawn at start); fill scan discovers 1002.
+        host.ScanByMap[10] = [new PatrolDetection(1001, true, new(100, 0, 0))];
+        var fillRoute = new PatrolRoute
+        {
+            TerritoryId = 10, MapId = 110, Name = "地图10", Expansion = 7,
+            Points = [new() { Position = new(100, 0, 0), ForA = true }, new() { Position = new(600, 0, 0), ForA = true }]
+        };
+        var session = new PatrolSession(host);
+        Check(session.Start([fillRoute], RecordedOptions(), 0));
+        // After 1001 is confirmed alive, recorded patrol should enter DR coverage fill for the missing second A-rank.
+        var enteredFill = false;
+        for (var now = 0; now < 30000 && session.Active; now += 200)
+        {
+            session.Tick(now);
+            if (!enteredFill && session.Message.Contains("补全"))
+            {
+                enteredFill = true;
+                // Simulate discovering the missing second A-rank during fill scan.
+                host.RecordedByMap[(101, 10)] = [new(1001, true, new(100, 0, 0)), new(1002, true, new(600, 0, 0))];
+                host.ScanByMap[10] = [new(1001, true, new(100, 0, 0)), new(1002, true, new(600, 0, 0))];
+            }
+            if (session.State == PatrolState.Moving)
+                host.Context = host.Context with { Position = host.LastTarget };
+        }
+        Check(enteredFill, "Should enter fill pass when map has fewer A-ranks than expected");
+        Check(session.State == PatrolState.Completed && session.PatrolAlive == 1 && session.PatrolFilled == 1,
+            $"Unexpected fill result: state={session.State} alive={session.PatrolAlive} filled={session.PatrolFilled}");
+        Check(!host.Recording && host.Preloaded.Count == 0);
     }
 
     private static void RecordedPatrolWorldSnapshot()
@@ -494,7 +531,7 @@ internal static class PatrolEnhancementChecks
         Check(session.State == PatrolState.Completed && session.PatrolChecked == 3 && session.PatrolTotal == 3);
         Check(host.ChangedWorlds.SequenceEqual([102u]) && host.Preloaded.Count == 0);
         Check(host.Results.SequenceEqual([(101u, 1001u, true), (101u, 1002u, false), (102u, 1001u, false)]));
-        Check(session.PatrolAlive == 1 && session.PatrolMarkedDead == 2 && host.RecordingChanges.Count == 0);
+        Check(session.PatrolAlive == 1 && session.PatrolMarkedDead == 2 && host.RecordingChanges.SequenceEqual([true, false]));
     }
 
     private static void RecordedPatrolStrictInstances()

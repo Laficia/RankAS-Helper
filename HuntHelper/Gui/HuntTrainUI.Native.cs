@@ -408,9 +408,17 @@ public partial class HuntTrainUI
             rows.Add(new("traffic-mode", "堵车模式", NativeFormKind.Check, _settings.EnableTrafficMacro.ToString(),
                 Tooltip: "默认关闭。开启后在 A 车悬浮条显示「堵车」按钮，自动发下一只怪最近大水晶等待（有分线则直接发 A 怪点位）。"));
             rows.Add(new("auto-broadcast", "自动播报", NativeFormKind.Check, _settings.ATrainAutoBroadcast.ToString(),
-                Tooltip: "默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在 功能 → 喊话模板 → A 80%播报 修改）；降至 30% 血自动播报下一站；击杀后再补发一次当前的下一站并自动切换地图标点。"));
+                Tooltip: "默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在 功能 → 喊话模板 → A 80%播报 修改）；降至 30% 血自动播报下一站；击杀后自动切换地图标点，并在奖励结算弹出后立即补发一次当前的下一站。"));
             rows.Add(new("click-coord-map", "点击坐标同时打开地图", NativeFormKind.Check, _settings.ClickCoordOpensMap.ToString(),
                 Tooltip: "默认开启。点击怪行的「坐标」按钮时，与点击怪名一样弹出游戏地图并标点。"));
+            rows.Add(new("auto-teleport-zone", "整图打完自动传送", NativeFormKind.Check, _settings.ATrainAutoTeleportOnZoneClear.ToString(),
+                Tooltip: "默认关闭。本服当前地图（及当前分线）的 A 怪全部击杀后，自动传送到下一张图最近已解锁大水晶。战斗中会自动预存，脱战后传送；如同时开启自动播报，会先补发完下一站再传。"));
+        }
+        else
+        {
+            rows.Add(new("h-link", "快捷与联动", NativeFormKind.Heading));
+            rows.Add(new("s-trigger-overlay", "触发悬浮窗", NativeFormKind.Check, _config.ShowSTriggerOverlay.ToString(),
+                Tooltip: "默认关闭（也可用 /hhsc 切换）。开启后仅在进入 2.0~7.0 对应 S 怪地图时自动浮现，包含农怪/采集/舍弃(鱼粉、鸟蛋、秧鸡肉)/HQ 牛排/连续危命/小异亚人数统计与 ET 月相提示。"));
         }
         return new(true, Array.Empty<NativeFormChoice>(), rows, "所有修改立即生效并保存", FocusRequest: _nativeSettingsFocusId);
     }
@@ -435,6 +443,8 @@ public partial class HuntTrainUI
                 if (_isS) _config.HuntSDeathMonitoring = on; else _config.HuntDeathMonitoring = on; break;
             case "traffic-mode": if (!_isS) _settings.EnableTrafficMacro = on; else changed = false; break;
             case "auto-broadcast": if (!_isS) _settings.ATrainAutoBroadcast = on; else changed = false; break;
+            case "auto-teleport-zone": if (!_isS) _settings.ATrainAutoTeleportOnZoneClear = on; else changed = false; break;
+            case "s-trigger-overlay": if (_isS) _config.ShowSTriggerOverlay = on; else changed = false; break;
             case "click-coord-map": _settings.ClickCoordOpensMap = on; break;
             default: changed = false; break;
         }

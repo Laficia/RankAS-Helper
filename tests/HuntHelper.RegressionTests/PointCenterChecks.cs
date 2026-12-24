@@ -256,9 +256,14 @@ internal static class PointCenterChecks
         Check(block1.ForcedWorldCount == 1 && block1.OpenWorldCount == 1 && block1.SoonWorldCount == 1);
         Check(block1.ActivePoints.Single().Id == 1 && block1.ActivePoints.Single().Worlds.Count == 3);
         Check(block1.CoolingList.Single().WorldName == "伊修加德");
-        // Verify 15-second manual refresh cooldown reports > 0 immediately and 0 after 16 seconds
-        Check(afk1.GetRefreshCooldownSeconds() == 15);
-        now = now.AddSeconds(16);
+        // Check cached reuse at +10 min (still within 15-min TTL) and verify 30s manual refresh cooldown
+        now = now.AddMinutes(10);
+        var hitsBeforeReuse = bearHits;
+        _ = afk1.FetchAsync("豆豆柴", includeSoon: true, forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
+        Check(bearHits == hitsBeforeReuse, $"Expected 15-min cache reuse at +10m, got bear={bearHits} (was {hitsBeforeReuse})");
+        now = now.AddMinutes(-10);
+        Check(afk1.GetRefreshCooldownSeconds() == 30);
+        now = now.AddSeconds(31);
         Check(afk1.GetRefreshCooldownSeconds() == 0);
 
         // Scenario 2: Bear returns RateLimit-Remaining <= 6 after 1st world -> immediately pauses Bear (circuit-breaker!)
@@ -660,7 +665,7 @@ internal static class PointCenterChecks
         var k2 = kirl.FetchAsync("豆豆柴", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
         Check(hits == hitsAfterAllThree && a2.Blocks.Count == 3 && k2.TotalForced == 1);
 
-        // 4. Rapid manual refresh within 15s is served from cache without hitting Nest again
+        // 4. Rapid manual refresh within 30s is served from cache without hitting Nest again
         var nowEarly = new DateTimeOffset(2026, 12, 20, 1, 0, 5, TimeSpan.Zero);
         using var shared2 = new BucketFeedCache(handler, () => nowEarly);
         using var rift2 = new NarrowRiftBucketClient(shared2, NestDirectSpotService.DefaultNestBaseUrl, () => nowEarly, bearHuntMapUrl: "");
@@ -672,6 +677,10 @@ internal static class PointCenterChecks
         var rSpam = rift2.FetchAsync("豆豆柴", forceRefresh: true, CancellationToken.None).GetAwaiter().GetResult();
         Check(hits == afterFirst && rSpam.FromCache);
 
+        // 5. Progressive loading emits an early timer snapshot before cold green points arrive,
+        //    and 15-min cache persists until either a local kill or newer upstream anchor_at evicts only that world.
+        ProgressiveCacheAndKillInvalidation();
+
         // 5. PointCenter top-tab drag reorder & normalization (4 fixed tabs 0..3)
         uint[] defaults = [0u, 1u, 2u, 3u];
         var order = new List<uint> { 2u, 99u, 2u, 0u }; // duplicate + invalid + missing 1,3
@@ -680,6 +689,130 @@ internal static class PointCenterChecks
         Check(WorldTabOrder.MoveRelative(order, 3u, 2u, after: false)); // drag SS tab before Kirlirger
         Check(order.SequenceEqual([3u, 2u, 0u, 1u]));
         Check(!WorldTabOrder.SynchronizeUnique(order, defaults)); // already valid & complete
+    }
+
+    private static void ProgressiveCacheAndKillInvalidation()
+    {
+        var now = new DateTimeOffset(2026, 12, 24, 6, 0, 0, TimeSpan.Zero);
+        var anchorA = now.AddHours(-135);
+        var anchorB = now.AddHours(-108);
+        var anchorBNew = now.AddHours(-107); // > 60s newer -> indicates upstream kill!
+        var useNewAnchorB = false;
+
+        var zone960 = """{ "type": "zone", "id": 960, "spawn_points": [{ "x": 13.28, "y": 10.44, "eligible_ranks": ["S"] }, { "x": 14.92, "y": 36.14, "eligible_ranks": ["S"] }] }""";
+        var zone1188 = """{ "type": "zone", "id": 1188, "spawn_points": [{ "x": 10.04, "y": 20.08, "eligible_ranks": ["S"] }] }""";
+        var zone956 = """{ "type": "zone", "id": 956, "spawn_points": [{ "x": 16.54, "y": 16.79, "eligible_ranks": ["S"] }] }""";
+        var zone816 = """{ "type": "zone", "id": 816, "spawn_points": [{ "x": 25.00, "y": 18.00, "eligible_ranks": ["S"] }] }""";
+
+        string RiftTimers() => $$"""
+        {
+          "worlds": [
+            { "world": { "id": 1192, "name": "水晶塔", "label": "ShuiJingTa2", "dc": "豆豆柴" }, "instance_count": 1,
+              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchorA:O}}", "window_start": "{{anchorA.AddHours(84):O}}", "window_end": "{{anchorA.AddHours(132):O}}", "state": "forced", "percent": 100 }] },
+            { "world": { "id": 1183, "name": "银泪湖", "label": "YinLeiHu2", "dc": "豆豆柴" }, "instance_count": 1,
+              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{(useNewAnchorB ? anchorBNew : anchorB):O}}", "window_start": "{{(useNewAnchorB ? anchorBNew : anchorB).AddHours(84):O}}", "window_end": "{{(useNewAnchorB ? anchorBNew : anchorB).AddHours(132):O}}", "state": "window", "percent": 50 }] }
+          ]
+        }
+        """;
+
+        var afkTimers = $$"""
+        {
+          "worlds": [
+            { "world": { "id": 1192, "name": "水晶塔", "label": "ShuiJingTa2", "dc": "豆豆柴" }, "instance_count": 1,
+              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchorA:O}}", "window_start": "{{anchorA.AddHours(84):O}}", "window_end": "{{anchorA.AddHours(132):O}}", "state": "forced", "percent": 100 }] }
+          ]
+        }
+        """;
+
+        var bearCalls = new List<(string Hunt, string World)>();
+        var handler = new DualSourceStubHandler((req, body) =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("/public/huntmap"))
+            {
+                using var bd = JsonDocument.Parse(body);
+                var hName = bd.RootElement.GetProperty("HuntName").GetString() ?? "";
+                var wName = bd.RootElement.GetProperty("WorldName").GetString() ?? "";
+                bearCalls.Add((hName, wName));
+                var respBody = hName == "Narrow-rift"
+                    ? """{"spawnPoints":[{"x":13.28,"y":10.44,"state":false}]}"""
+                    : """{"spawnPoints":[{"x":10.04,"y":20.08,"state":false}]}""";
+                return MakeJsonResp(respBody, remaining: 18);
+            }
+            if (url.Contains("/api/hunts/zones/960")) return MakeJsonResp(zone960);
+            if (url.Contains("/api/hunts/zones/1188")) return MakeJsonResp(zone1188);
+            if (url.Contains("/api/hunts/zones/956")) return MakeJsonResp(zone956);
+            if (url.Contains("/api/hunts/zones/816")) return MakeJsonResp(zone816);
+            if (url.Contains("/api/hunts/mobs/10622/timers")) return MakeJsonResp(RiftTimers());
+            if (url.Contains("/api/hunts/mobs/")) return MakeJsonResp(afkTimers);
+            return MakeJsonResp("""{"hasMore":false,"results":[]}""");
+        });
+
+        using var shared = new BucketFeedCache(handler, () => now);
+        using var rift = new NarrowRiftBucketClient(shared, NestDirectSpotService.DefaultNestBaseUrl, () => now);
+        using var afk = new AfkSpotClient(NestDirectSpotService.DefaultNestBaseUrl, shared, () => now);
+
+        // 1. Progressive Rift fetch emits early timer snapshot first, then resolves green points one world at a time.
+        var progressSnapshots = new List<NarrowRiftBucketSnapshot>();
+        var finalRift = rift.FetchProgressiveAsync("豆豆柴", forceRefresh: false, s => progressSnapshots.Add(s), CancellationToken.None).GetAwaiter().GetResult();
+        Check(progressSnapshots.Count >= 2 && progressSnapshots[0].PointsLoading && progressSnapshots[0].PendingPointList.Count == 2,
+            $"Expected early pending snapshot with 2 worlds, got count={progressSnapshots.Count}, firstPending={progressSnapshots.FirstOrDefault()?.PendingPointList.Count}");
+        Check(!finalRift.PointsLoading && finalRift.OpenStops.Count == 2 && bearCalls.Count == 2,
+            $"Expected final 2 locked stops with 2 Bear calls, got stops={finalRift.OpenStops.Count}, bear={bearCalls.Count}");
+
+        // 2. Reopening 10 minutes later stays completely cached (15-min TTL -> 0 new Bear calls).
+        now = now.AddMinutes(10);
+        var beforeReuse = bearCalls.Count;
+        var reused = rift.FetchProgressiveAsync("豆豆柴", forceRefresh: false, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        Check(bearCalls.Count == beforeReuse && reused.OpenStops.Count == 2,
+            $"Expected zero Bear calls within 15-min TTL, got {bearCalls.Count - beforeReuse}");
+
+        // 3. Local kill invalidates ONLY the killed world (水晶塔), leaving 银泪湖 cached.
+        bearCalls.Clear();
+        var evicted = shared.InvalidateMobDeath(NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.TerritoryId,
+            NarrowRiftBucketClient.HuntKey, "水晶塔", "ShuiJingTa2", invalidateTimers: true);
+        Check(evicted, "Expected local kill to evict 水晶塔 cache");
+        _ = rift.FetchProgressiveAsync("豆豆柴", forceRefresh: false, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        Check(bearCalls.Count == 1 && bearCalls[0].World == "水晶塔",
+            $"Expected only 水晶塔 re-queried after local kill, got [{string.Join(",", bearCalls.Select(x => x.World))}]");
+
+        // 4. Newer upstream anchor_at for 银泪湖 invalidates ONLY 银泪湖 (forceRefresh bypasses timers TTL).
+        bearCalls.Clear();
+        useNewAnchorB = true;
+        now = now.AddSeconds(35);
+        _ = rift.FetchProgressiveAsync("豆豆柴", forceRefresh: true, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        Check(bearCalls.Any(x => x.World == "银泪湖"), "Expected 银泪湖 re-queried on newer anchor_at");
+
+        // Verify non-forced anchor_at detection directly leaves untouched worlds intact.
+        bearCalls.Clear();
+        shared.RecordAnchorAndDetectNewKill(NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.TerritoryId,
+            NarrowRiftBucketClient.HuntKey, "银泪湖", "YinLeiHu2", 0u, anchorBNew.AddMinutes(10).ToUnixTimeMilliseconds());
+        _ = rift.FetchProgressiveAsync("豆豆柴", forceRefresh: false, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        Check(bearCalls.Count == 1 && bearCalls[0].World == "银泪湖",
+            $"Expected only 银泪湖 re-queried after anchor_at change, got [{string.Join(",", bearCalls.Select(x => x.World))}]");
+
+        // 5. Progressive AFK fetch with activeHuntKey fetches Bear points ONLY for the active hunt (zero traffic for unselected zones).
+        bearCalls.Clear();
+        var afkProg = new List<AfkSpotSnapshot>();
+        var afkFinal = afk.FetchProgressiveAsync("豆豆柴", includeSoon: false, forceRefresh: false, "Ihnuxokiy",
+            s => afkProg.Add(s), CancellationToken.None).GetAwaiter().GetResult();
+        Check(afkProg.Count >= 1 && bearCalls.Count == 1 && bearCalls[0].Hunt == "Ihnuxokiy",
+            $"Expected only active AFK hunt Ihnuxokiy queried, got [{string.Join(",", bearCalls.Select(x => x.Hunt))}]");
+        Check(afkFinal.Blocks.All(b => b.ForcedWorldCount == 1),
+            "Expected all 3 AFK cards to report timer counts even while only active hunt fetches green points");
+
+        // 6. Bear network exception trips the 15s circuit-breaker immediately.
+        var netHits = 0;
+        var netFailHandler = new DualSourceStubHandler((_, _) =>
+        {
+            netHits++;
+            throw new HttpRequestException("simulated outage");
+        });
+        using var netCache = new BucketFeedCache(netFailHandler, () => now);
+        var nf1 = netCache.PostBearHuntMapAsync(NestDirectSpotService.DefaultBearHuntMapUrl, "Aglaope", "银泪湖", false, CancellationToken.None).GetAwaiter().GetResult();
+        var nf2 = netCache.PostBearHuntMapAsync(NestDirectSpotService.DefaultBearHuntMapUrl, "Aglaope", "水晶塔", false, CancellationToken.None).GetAwaiter().GetResult();
+        Check(nf1.Doc == null && nf2.Doc == null && nf2.RateLimited && netHits == 1 && netCache.IsBearPaused,
+            $"Expected Bear network failure circuit-breaker after 1 hit, got hits={netHits}, paused={netCache.IsBearPaused}");
     }
 
     private static HttpResponseMessage MakeJsonResp(string body, int? remaining = null, int? resetSec = null)

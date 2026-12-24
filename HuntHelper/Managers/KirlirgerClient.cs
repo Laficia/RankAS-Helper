@@ -56,11 +56,14 @@ public sealed record KirlirgerSnapshot(
     IReadOnlyList<KirlirgerWorldStatus>? CoolingWorlds = null,
     IReadOnlyList<KirlirgerWorldStatus>? UnmappedOpenWorlds = null,
     IReadOnlyList<KirlirgerWorldStatus>? UnknownWorlds = null,
-    string? SourceSummary = null)
+    string? SourceSummary = null,
+    IReadOnlyList<KirlirgerWorldStatus>? PendingPointWorlds = null,
+    bool PointsLoading = false)
 {
     public IReadOnlyList<KirlirgerWorldStatus> CoolingList => CoolingWorlds ?? Array.Empty<KirlirgerWorldStatus>();
     public IReadOnlyList<KirlirgerWorldStatus> UnmappedOpenList => UnmappedOpenWorlds ?? Array.Empty<KirlirgerWorldStatus>();
     public IReadOnlyList<KirlirgerWorldStatus> UnknownList => UnknownWorlds ?? Array.Empty<KirlirgerWorldStatus>();
+    public IReadOnlyList<KirlirgerWorldStatus> PendingPointList => PendingPointWorlds ?? Array.Empty<KirlirgerWorldStatus>();
 }
 
 /// <summary>
@@ -166,7 +169,11 @@ public sealed class KirlirgerClient : IDisposable
         FetchAsync(dcFilter, forceRefresh: false, token);
 
     public Task<KirlirgerSnapshot> FetchAsync(string dcFilter, bool forceRefresh, CancellationToken token) =>
-        _direct.FetchKirlirgerAsync(dcFilter, forceRefresh, token);
+        _direct.FetchKirlirgerAsync(dcFilter, forceRefresh, token, onProgress: null);
+
+    public Task<KirlirgerSnapshot> FetchProgressiveAsync(
+        string dcFilter, bool forceRefresh, Action<KirlirgerSnapshot> onProgress, CancellationToken token) =>
+        _direct.FetchKirlirgerAsync(dcFilter, forceRefresh, token, onProgress);
 
     public static string FormatDayTag(DateTimeOffset targetUtc, DateTimeOffset nowUtc)
     {

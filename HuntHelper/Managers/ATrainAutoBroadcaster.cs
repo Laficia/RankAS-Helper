@@ -18,9 +18,39 @@ public sealed class ATrainAutoBroadcaster
 {
     public const double FirstCallThresholdPercent = 80.0;
     public const double NextStationThresholdPercent = 30.0;
+    public const long KillRewardDelayMs = 0;
+    public const long KillFallbackDelayMs = 1000;
     private const long PollIntervalMs = 250;
 
+    private sealed class PendingKillNext(
+        (uint World, uint Territory, uint Instance, uint MobId) sourceKey,
+        string sourceName,
+        HuntTrainMob nextMob,
+        long readyAtMs)
+    {
+        public (uint World, uint Territory, uint Instance, uint MobId) SourceKey { get; } = sourceKey;
+        public string SourceName { get; } = sourceName;
+        public HuntTrainMob NextMob { get; } = nextMob;
+        public long ReadyAtMs { get; set; } = readyAtMs;
+        public bool RewardSeen { get; set; }
+    }
+
+    private sealed class PendingZoneTeleport(
+        uint sourceWorldId,
+        uint sourceTerritoryId,
+        uint sourceInstance,
+        HuntTrainMob nextMob,
+        long fallbackAtMs)
+    {
+        public uint SourceWorldId { get; } = sourceWorldId;
+        public uint SourceTerritoryId { get; } = sourceTerritoryId;
+        public uint SourceInstance { get; } = sourceInstance;
+        public HuntTrainMob NextMob { get; } = nextMob;
+        public long FallbackAtMs { get; } = fallbackAtMs;
+    }
+
     private readonly Func<bool> _isEnabled;
+    private readonly Func<bool> _isAutoTeleportEnabled;
     private readonly Func<bool> _isBusy;
     private readonly Func<bool> _canScan;
     private readonly Func<(uint WorldId, uint TerritoryId, uint Instance)> _readContext;
@@ -31,16 +61,20 @@ public sealed class ATrainAutoBroadcaster
     private readonly Action<HuntTrainMob> _sendNext;
     private readonly Action<HuntTrainMob>? _onMobKilled;
     private readonly Action<HuntTrainMob>? _onKillNextMap;
+    private readonly Action<HuntTrainMob>? _onZoneClearedTeleport;
 
     private readonly HashSet<(uint World, uint Territory, uint Instance, uint MobId)> _sent80 = new();
     private readonly HashSet<(uint World, uint Territory, uint Instance, uint MobId)> _sent30 = new();
     private readonly HashSet<(uint World, uint Territory, uint Instance, uint MobId)> _reportedDead = new();
     private readonly Dictionary<(uint Territory, uint MobId), double> _liveHp = new();
-    private readonly Queue<((uint World, uint Territory, uint Instance, uint MobId) SourceKey, string SourceName, HuntTrainMob NextMob)> _pendingKillNext = new();
-    private (uint WorldId, uint TerritoryId, uint Instance) _lastContext;
+    private readonly object _pendingLock = new();
+    private readonly List<PendingKillNext> _pendingKillNext = new();
+    private PendingZoneTeleport? _pendingZoneTeleport;
+    private uint _lastWorldId;
 
     private long _nextPollMs;
     private bool _wasEnabled;
+    private bool _wasAutoTeleportEnabled;
     public string LastStatus { get; private set; } = string.Empty;
 
     public ATrainAutoBroadcaster(
@@ -54,9 +88,12 @@ public sealed class ATrainAutoBroadcaster
         Action<HuntTrainMob, double, bool> send80Call,
         Action<HuntTrainMob> sendNext,
         Action<HuntTrainMob>? onMobKilled = null,
-        Action<HuntTrainMob>? onKillNextMap = null)
+        Action<HuntTrainMob>? onKillNextMap = null,
+        Func<bool>? isAutoTeleportEnabled = null,
+        Action<HuntTrainMob>? onZoneClearedTeleport = null)
     {
         _isEnabled = isEnabled;
+        _isAutoTeleportEnabled = isAutoTeleportEnabled ?? (() => false);
         _isBusy = isBusy;
         _canScan = canScan;
         _readContext = readContext;
@@ -67,6 +104,48 @@ public sealed class ATrainAutoBroadcaster
         _sendNext = sendNext;
         _onMobKilled = onMobKilled;
         _onKillNextMap = onKillNextMap;
+        _onZoneClearedTeleport = onZoneClearedTeleport;
+    }
+
+    public bool HasPendingKillReward
+    {
+        get
+        {
+            lock (_pendingLock)
+            {
+                for (var i = 0; i < _pendingKillNext.Count; i++)
+                    if (!_pendingKillNext[i].RewardSeen) return true;
+                return false;
+            }
+        }
+    }
+
+    public static bool IsHuntRewardMessage(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return (text.Contains("获得", StringComparison.Ordinal) || text.Contains("得到", StringComparison.Ordinal)) &&
+               (text.Contains("魔物狩猎的战利品", StringComparison.Ordinal) ||
+                text.Contains("兵团徽章", StringComparison.Ordinal) ||
+                text.Contains("同盟徽章", StringComparison.Ordinal) ||
+                text.Contains("神典石", StringComparison.Ordinal));
+    }
+
+    public void NotifyKillReward(long nowMs)
+    {
+        var readyAt = nowMs + KillRewardDelayMs;
+        lock (_pendingLock)
+        {
+            var woke = false;
+            for (var i = 0; i < _pendingKillNext.Count; i++)
+            {
+                var item = _pendingKillNext[i];
+                if (item.RewardSeen) continue;
+                item.RewardSeen = true;
+                if (readyAt < item.ReadyAtMs) item.ReadyAtMs = readyAt;
+                woke = true;
+            }
+            if (woke && _nextPollMs > nowMs) _nextPollMs = nowMs;
+        }
     }
 
     public double? GetLiveHp(uint territoryId, uint mobId) =>
@@ -78,29 +157,48 @@ public sealed class ATrainAutoBroadcaster
         _sent30.Clear();
         _reportedDead.Clear();
         _liveHp.Clear();
-        _pendingKillNext.Clear();
-        _lastContext = default;
+        lock (_pendingLock)
+        {
+            _pendingKillNext.Clear();
+            _pendingZoneTeleport = null;
+        }
+        _lastWorldId = 0;
         LastStatus = string.Empty;
     }
 
     public void Tick(long nowMs, bool force = false)
     {
-        if (!force && nowMs < _nextPollMs) return;
-        _nextPollMs = nowMs + PollIntervalMs;
+        lock (_pendingLock)
+        {
+            if (!force && nowMs < _nextPollMs) return;
+            _nextPollMs = nowMs + PollIntervalMs;
+        }
 
         var enabled = _isEnabled();
+        var autoTeleport = _isAutoTeleportEnabled();
+        if (!autoTeleport && _wasAutoTeleportEnabled)
+        {
+            lock (_pendingLock) _pendingZoneTeleport = null;
+        }
         if (!enabled && _wasEnabled)
         {
-            Reset();
-            _wasEnabled = false;
-            return;
+            if (!autoTeleport)
+            {
+                Reset();
+                _wasEnabled = false;
+                _wasAutoTeleportEnabled = false;
+                return;
+            }
+            _sent80.Clear();
+            _sent30.Clear();
+            lock (_pendingLock) _pendingKillNext.Clear();
         }
         _wasEnabled = enabled;
+        _wasAutoTeleportEnabled = autoTeleport;
 
         if (!_canScan())
         {
             _liveHp.Clear();
-            _pendingKillNext.Clear();
             return;
         }
 
@@ -108,21 +206,20 @@ public sealed class ATrainAutoBroadcaster
         if (worldId == 0 || territoryId == 0)
         {
             _liveHp.Clear();
-            _pendingKillNext.Clear();
-            _lastContext = default;
             return;
         }
 
-        var currentContext = (worldId, territoryId, instance);
-        if (_lastContext != currentContext)
-        {
-            _pendingKillNext.Clear();
-            _lastContext = currentContext;
-        }
+        if (_lastWorldId != 0 && _lastWorldId != worldId)
+            lock (_pendingLock)
+            {
+                _pendingKillNext.Clear();
+                _pendingZoneTeleport = null;
+            }
+        _lastWorldId = worldId;
 
         var liveList = _readLiveMobs();
         _liveHp.Clear();
-        var deadIds = (_onMobKilled != null || enabled) ? new HashSet<uint>() : null;
+        var deadIds = (_onMobKilled != null || enabled || autoTeleport) ? new HashSet<uint>() : null;
         foreach (var live in liveList)
         {
             if (live.MobId == 0) continue;
@@ -145,13 +242,13 @@ public sealed class ATrainAutoBroadcaster
                 var deadKey = (worldId, territoryId, instance, mob.MobID);
                 // Allow kill follow-up even if HuntDeathMonitor flagged Dead slightly earlier,
                 // as long as we already saw this mob alive in combat via 80%/30% tracking.
-                var seenInCombat = enabled && (_sent80.Contains(deadKey) || _sent30.Contains(deadKey));
+                var seenInCombat = (enabled || autoTeleport) && (_sent80.Contains(deadKey) || _sent30.Contains(deadKey));
                 if (mob.Dead && !seenInCombat) continue;
                 if (!_reportedDead.Add(deadKey)) continue;
 
                 // Resolve the killed mob's own next living station BEFORE calling _onMobKilled,
                 // so it always re-announces the current next station (e.g. M2), never M3.
-                var next = enabled ? FindNextLiving(queue, mob, deadIds) : null;
+                var next = (enabled || autoTeleport) ? FindNextLiving(queue, mob, deadIds) : null;
                 newlyKilled ??= new();
                 newlyKilled.Add((mob, deadKey, !mob.Dead, next));
             }
@@ -159,27 +256,53 @@ public sealed class ATrainAutoBroadcaster
             if (newlyKilled != null)
             {
                 HuntTrainMob? mapTarget = null;
+                HuntTrainMob? zoneClearNext = null;
+                var zoneCleared = autoTeleport && _onZoneClearedTeleport != null &&
+                    !HasLivingInZone(queue, worldId, territoryId, instance, deadIds);
                 foreach (var entry in newlyKilled)
                 {
                     if (entry.WasAliveInQueue && _onMobKilled != null)
                         _onMobKilled(entry.Mob);
-                    if (!enabled) continue;
 
-                    if (entry.Next != null)
+                    if (enabled)
                     {
-                        _pendingKillNext.Enqueue((entry.Key, entry.Mob.Name, entry.Next));
-                        mapTarget = entry.Next;
+                        if (entry.Next != null)
+                        {
+                            lock (_pendingLock) _pendingKillNext.Add(new(entry.Key, entry.Mob.Name, entry.Next, nowMs + KillFallbackDelayMs));
+                            mapTarget = entry.Next;
+                        }
+                        else
+                        {
+                            LastStatus = $"【{entry.Mob.Name}】已击杀（本服最后一只 A 怪，未发下一站）";
+                        }
+                    }
+
+                    if (zoneCleared && entry.Next != null && entry.Next.TerritoryID != territoryId)
+                        zoneClearNext = entry.Next;
+                }
+                if (mapTarget != null) _onKillNextMap?.Invoke(mapTarget);
+                if (zoneClearNext != null)
+                {
+                    if (enabled && HasPendingKillForNext(zoneClearNext))
+                    {
+                        // Wait for kill follow-up macro to finish before starting zone teleport.
+                        lock (_pendingLock)
+                            _pendingZoneTeleport = new(worldId, territoryId, instance, zoneClearNext, nowMs + KillFallbackDelayMs + 500);
                     }
                     else
                     {
-                        LastStatus = $"【{entry.Mob.Name}】已击杀（本服最后一只 A 怪，未发下一站）";
+                        _onZoneClearedTeleport?.Invoke(zoneClearNext);
+                        LastStatus = $"本图 A 怪已清完，正在自动前往下一站：{zoneClearNext.Name}";
                     }
                 }
-                if (mapTarget != null) _onKillNextMap?.Invoke(mapTarget);
             }
         }
 
-        if (!enabled) return;
+        if (!enabled)
+        {
+            TryFlushPendingZoneTeleport(worldId, territoryId, instance, nowMs);
+            return;
+        }
 
         var targetMobId = _readTargetMobId();
         var zoneLiving = queue.Where(m => m.WorldID == worldId && m.TerritoryID == territoryId && m.Instance == instance && !m.Dead).ToList();
@@ -195,8 +318,9 @@ public sealed class ATrainAutoBroadcaster
             RemovePendingForSource(key);
         }
 
-        if (TryFlushPendingKillNext()) return;
-        if (zoneLiving.Count == 0) return;
+        var flushedKill = TryFlushPendingKillNext(nowMs);
+        TryFlushPendingZoneTeleport(worldId, territoryId, instance, nowMs);
+        if (flushedKill || zoneLiving.Count == 0) return;
 
         foreach (var mob in zoneLiving)
         {
@@ -233,29 +357,89 @@ public sealed class ATrainAutoBroadcaster
         }
     }
 
-    private bool TryFlushPendingKillNext()
+    private bool TryFlushPendingKillNext(long nowMs)
     {
-        while (_pendingKillNext.Count > 0)
+        PendingKillNext? ready = null;
+        lock (_pendingLock)
         {
-            if (_isBusy()) return true;
-            var pending = _pendingKillNext.Dequeue();
-            if (pending.NextMob.Dead) continue;
-            _sendNext(pending.NextMob);
-            LastStatus = $"【{pending.SourceName}】已击杀，已补发下一站：{pending.NextMob.Name}";
-            return true;
+            for (var i = 0; i < _pendingKillNext.Count; i++)
+            {
+                var pending = _pendingKillNext[i];
+                if (pending.NextMob.Dead)
+                {
+                    _pendingKillNext.RemoveAt(i--);
+                    continue;
+                }
+                if (nowMs < pending.ReadyAtMs) continue;
+                if (_isBusy()) return true;
+                _pendingKillNext.RemoveAt(i);
+                ready = pending;
+                break;
+            }
         }
-        return false;
+        if (ready == null) return false;
+        _sendNext(ready.NextMob);
+        LastStatus = $"【{ready.SourceName}】已击杀，已补发下一站：{ready.NextMob.Name}";
+        return true;
     }
 
     private void RemovePendingForSource((uint World, uint Territory, uint Instance, uint MobId) sourceKey)
     {
-        if (_pendingKillNext.Count == 0) return;
-        var count = _pendingKillNext.Count;
-        for (int i = 0; i < count; i++)
+        lock (_pendingLock) _pendingKillNext.RemoveAll(item => item.SourceKey == sourceKey);
+    }
+
+    private bool HasPendingKillForNext(HuntTrainMob nextMob)
+    {
+        lock (_pendingLock)
         {
-            var item = _pendingKillNext.Dequeue();
-            if (item.SourceKey != sourceKey) _pendingKillNext.Enqueue(item);
+            for (var i = 0; i < _pendingKillNext.Count; i++)
+                if (ReferenceEquals(_pendingKillNext[i].NextMob, nextMob)) return true;
+            return false;
         }
+    }
+
+    private void TryFlushPendingZoneTeleport(uint worldId, uint territoryId, uint instance, long nowMs)
+    {
+        HuntTrainMob? ready = null;
+        lock (_pendingLock)
+        {
+            var pending = _pendingZoneTeleport;
+            if (pending == null) return;
+            if (pending.NextMob.Dead || pending.SourceWorldId != worldId ||
+                pending.SourceTerritoryId != territoryId || pending.SourceInstance != instance ||
+                pending.NextMob.TerritoryID == territoryId)
+            {
+                _pendingZoneTeleport = null;
+                return;
+            }
+            var stillWaitingMacro = false;
+            for (var i = 0; i < _pendingKillNext.Count; i++)
+            {
+                if (ReferenceEquals(_pendingKillNext[i].NextMob, pending.NextMob))
+                {
+                    stillWaitingMacro = true;
+                    break;
+                }
+            }
+            if ((stillWaitingMacro || (_isEnabled() && _isBusy())) && nowMs < pending.FallbackAtMs) return;
+            _pendingZoneTeleport = null;
+            ready = pending.NextMob;
+        }
+        if (ready == null) return;
+        _onZoneClearedTeleport?.Invoke(ready);
+        LastStatus = $"本图 A 怪已清完，正在自动前往下一站：{ready.Name}";
+    }
+
+    private static bool HasLivingInZone(
+        IReadOnlyList<HuntTrainMob> queue, uint worldId, uint territoryId, uint instance, HashSet<uint> deadIds)
+    {
+        for (var i = 0; i < queue.Count; i++)
+        {
+            var m = queue[i];
+            if (m.WorldID != worldId || m.TerritoryID != territoryId || m.Instance != instance) continue;
+            if (!m.Dead && !deadIds.Contains(m.MobID)) return true;
+        }
+        return false;
     }
 
     private static HuntTrainMob? FindNextLiving(IReadOnlyList<HuntTrainMob> queue, HuntTrainMob current, HashSet<uint>? alsoDeadIds = null)
