@@ -12,6 +12,7 @@ public sealed partial class SonarChatRecorder
 {
     internal NestLiveReader? NestReader { get; set; }
     internal Func<CancellationToken, Task<IReadOnlyList<NestLiveEntry>>>? ReadNest { get; set; }
+    internal Func<IReadOnlyList<uint>, double, CancellationToken, Task<IReadOnlyList<NestLiveEntry>>>? ReadNestALiveHistory { get; set; }
     private sealed class NestCapture(uint world, long generation = 0)
     {
         // Zero is the all-world S stream. Only a finder run is bound to a particular visit.
@@ -21,25 +22,31 @@ public sealed partial class SonarChatRecorder
         public bool Error { get; set; }
         public bool HistoryChecked { get; set; }
         public string HistoryStatus { get; set; } = "";
+        public bool LiveHistoryChecked { get; set; }
+        public string LiveHistoryStatus { get; set; } = "";
         public HashSet<(uint World, uint Mob, uint Territory, uint Instance)> Seen { get; } = new();
     }
 
     private CancellationTokenSource? _nestSession;
     private Task<IReadOnlyList<NestLiveEntry>>? _nestRequest;
+    private Task<IReadOnlyList<NestLiveEntry>>? _aLiveHistoryRequest;
+    private NestCapture? _aLiveHistoryOwner;
+    private double _aLiveHistoryHours = 24.0;
+    private long _nextALiveHistoryCheck, _nextALiveHistoryQuery;
     private IReadOnlyList<NestLiveEntry>? _latestNest;
     private NestCapture? _nestA, _nestS, _requestA, _requestS;
     private long _nextNest, _nextNestWorldCheck, _nextALiveAllowed, _lastManualNestRequest;
-    internal string CombinedAStatus => CombinedStatus(CombinedStatus(AStatus, _nestA?.Status), _nestA?.HistoryStatus);
+    internal string CombinedAStatus => CombinedStatus(CombinedStatus(CombinedStatus(AStatus, _nestA?.Status), _nestA?.LiveHistoryStatus), _nestA?.HistoryStatus);
     internal string CombinedSStatus => CombinedStatus(SStatus, _nestS?.Status);
-    internal string CompactAStatus => FormatCompactSyncStatus(AStatus, _nestA?.Status, _config.HuntTrainCaptureSonar, _config.HuntTrainCaptureNest);
+    internal string CompactAStatus => FormatCompactSyncStatus(AStatus, _nestA?.Status, _config.HuntTrainCaptureSonar, _config.HuntTrainCaptureNest, _nestA?.LiveHistoryStatus);
     internal string CompactSStatus => FormatCompactSyncStatus(SStatus, _nestS?.Status, _config.SRankTrain.HuntTrainCaptureSonar, _config.SRankTrain.HuntTrainCaptureNest);
 
     private static string CombinedStatus(string sonar, string? nest) => string.IsNullOrEmpty(nest) ? sonar :
         string.IsNullOrEmpty(sonar) ? nest : $"{sonar} · {nest}";
 
-    internal static string FormatCompactSyncStatus(string? sonar, string? nest, bool sonarEnabled, bool nestEnabled)
+    internal static string FormatCompactSyncStatus(string? sonar, string? nest, bool sonarEnabled, bool nestEnabled, string? nestHistory = null)
     {
-        var parts = new List<string>(2);
+        var parts = new List<string>(3);
         if (sonarEnabled)
         {
             var s = ShortenSonarStatus(sonar);
@@ -49,8 +56,26 @@ public sealed partial class SonarChatRecorder
         {
             var n = ShortenNestStatus(nest);
             if (n.Length > 0) parts.Add(n);
+            var h = ShortenNestHistoryStatus(nestHistory);
+            if (h.Length > 0) parts.Add(h);
         }
         return string.Join(" · ", parts);
+    }
+
+    private static string ShortenNestHistoryStatus(string? status)
+    {
+        if (string.IsNullOrWhiteSpace(status)) return string.Empty;
+        if (status.Contains("正在补全")) return "历史补全中";
+        if (status.Contains("限流")) return "历史限流";
+        var idx = status.IndexOf("新增 ", StringComparison.Ordinal);
+        if (idx >= 0)
+        {
+            var rest = status[(idx + 3)..];
+            var end = rest.IndexOf(' ');
+            if (end > 0 && int.TryParse(rest[..end], out var added) && added > 0)
+                return $"历史+{added}";
+        }
+        return string.Empty;
     }
 
     private static string ShortenSonarStatus(string? status)
@@ -139,8 +164,10 @@ public sealed partial class SonarChatRecorder
         if (_lastManualNestRequest == 0 || now - _lastManualNestRequest >= ManualSyncCooldownMs)
         {
             if (_nestRequest is { IsCompleted: true }) TickNest(now);
+            if (_nestA != null) _nestA.LiveHistoryChecked = false;
             if (now < _nextNest) _nextNest = now;
             if (now < _nextALiveAllowed) _nextALiveAllowed = now;
+            if (now < _nextALiveHistoryCheck) _nextALiveHistoryCheck = now;
             _lastManualNestRequest = now;
             TickNest(now);
         }
@@ -151,11 +178,12 @@ public sealed partial class SonarChatRecorder
         _nestSession?.Cancel();
         _nestSession?.Dispose();
         _nestSession = null;
-        _nestA = _nestS = _requestA = _requestS = null;
+        _nestA = _nestS = _requestA = _requestS = _aLiveHistoryOwner = null;
         _latestNest = null;
         // A quick off/on must not start a second HTTP transfer while cancellation drains.
         if (_nestRequest is { IsCompleted: true }) _nestRequest = null;
-        _nextNest = _nextNestWorldCheck = 0;
+        if (_aLiveHistoryRequest is { IsCompleted: true }) _aLiveHistoryRequest = null;
+        _nextNest = _nextNestWorldCheck = _nextALiveHistoryCheck = 0;
     }
 
     private bool CaptureNestA => _a.CanRecord && _config.HuntTrainCaptureNest;
@@ -180,12 +208,12 @@ public sealed partial class SonarChatRecorder
     {
         var a = CaptureNestA;
         var s = CaptureNestS;
-        if ((!a && !s) || !_client.IsLoggedIn || ResolveMap == null || (NestReader == null && ReadNest == null))
+        if ((!a && !s) || !_client.IsLoggedIn || ResolveMap == null || (NestReader == null && ReadNest == null && ReadNestALiveHistory == null))
         {
-            if (_nestSession != null || _nestRequest != null || _nestA != null || _nestS != null) StopNest();
+            if (_nestSession != null || _nestRequest != null || _aLiveHistoryRequest != null || _nestA != null || _nestS != null) StopNest();
             return;
         }
-        if (!a) { _nestA = null; _nextNestWorldCheck = 0; }
+        if (!a) { _nestA = null; _aLiveHistoryOwner = null; _nextNestWorldCheck = _nextALiveHistoryCheck = 0; }
         if (!s) _nestS = null;
         if (s && _nestS == null)
         {
@@ -207,11 +235,12 @@ public sealed partial class SonarChatRecorder
                 if (scopeChanged || _nestA == null || !_a.ManualARecording && world != _nestA.World)
                 {
                     _nestA = world == 0 ? null : new(world, _a.RecordingGeneration);
-                    _nextKillCheck = 0;
+                    _nextKillCheck = _nextALiveHistoryCheck = 0;
                     if (_nestA != null) JoinNest(_nestA, ref _requestA, now);
                 }
             }
 
+            if (NestReader == null && ReadNest == null) return;
             if (_nestRequest is { IsCompleted: false }) return;
             if (_nestSession == null) _nestRequest = null;
             if (_nestRequest == null)
@@ -279,13 +308,94 @@ public sealed partial class SonarChatRecorder
         catch (Exception ex) { NestFailure(capture, ex); }
     }
 
-    private int AddNestEntries(NestCapture capture, uint current, IReadOnlyList<NestLiveEntry> entries)
+    // Backfills living A-rank sightings archived as "missing" once per recording open (not on the 30s live poll).
+    private void TickNestALiveHistory(long now)
+    {
+        var capture = _nestA;
+        if (capture == null || !CaptureNestA || !_client.IsLoggedIn ||
+            capture.Generation != _a.RecordingGeneration || ResolveMap == null ||
+            (ReadNestALiveHistory == null && NestReader == null)) return;
+        try
+        {
+            if (_aLiveHistoryRequest != null)
+            {
+                if (!_aLiveHistoryRequest.IsCompleted) return;
+                var completed = _aLiveHistoryRequest;
+                var owner = _aLiveHistoryOwner;
+                var hours = _aLiveHistoryHours;
+                _aLiveHistoryRequest = null;
+                _aLiveHistoryOwner = null;
+                if (capture == owner)
+                {
+                    capture.LiveHistoryChecked = true;
+                    var entries = completed.GetAwaiter().GetResult();
+                    ApplyNestALiveHistory(capture, entries, hours);
+                    return;
+                }
+            }
+            if (capture.LiveHistoryChecked || now < _nextALiveHistoryCheck) return;
+            _nextALiveHistoryCheck = now + 1000;
+            var current = _a.CurrentWorldId;
+            if (current == 0 || !_a.ManualARecording && current != capture.World) return;
+            var worlds = _a.ManualARecording
+                ? _a.ManualARecordingWorlds.Where(id => id != 0).Distinct().ToArray()
+                : [current];
+            if (worlds.Length == 0)
+            {
+                capture.LiveHistoryChecked = true;
+                return;
+            }
+            if (now < _nextALiveHistoryQuery)
+            {
+                capture.LiveHistoryChecked = true;
+                return;
+            }
+            _nestSession ??= new CancellationTokenSource();
+            var lookbackHours = _a.ManualARecording
+                ? CnWorldCatalog.GetALiveHistoryLookbackHours(_a.ManualARecordingVersion)
+                : 24.0;
+            _nextALiveHistoryQuery = now + 2_000;
+            _aLiveHistoryOwner = capture;
+            _aLiveHistoryHours = lookbackHours;
+            capture.LiveHistoryStatus = "雀巢历史：正在补全旧点…";
+            _aLiveHistoryRequest = (ReadNestALiveHistory ?? NestReader!.ReadALiveHistoryAsync)(worlds, lookbackHours, _nestSession.Token);
+            _ = _aLiveHistoryRequest.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+        catch (Exception ex)
+        {
+            capture.LiveHistoryChecked = true;
+            capture.LiveHistoryStatus = ex is InvalidOperationException ioe && ioe.Message.Contains("限流")
+                ? ioe.Message : "雀巢历史补全失败，已保留原记录";
+            PluginLog.Warning(ex, "Could not backfill A sightings from Nest history");
+        }
+    }
+
+    private void ApplyNestALiveHistory(NestCapture capture, IReadOnlyList<NestLiveEntry> entries, double maxAgeHours)
+    {
+        var current = _a.CurrentWorldId;
+        if (current == 0 || capture.Generation != _a.RecordingGeneration ||
+            !_a.ManualARecording && current != capture.World) return;
+        var relevant = entries.Where(e => e.KilledUtc == null && e.Rank == "A" &&
+                (_a.ManualARecording || e.WorldId == current) && _a.AllowsRecording(e.WorldId, e.MobId, e.TerritoryId))
+            .OrderByDescending(e => e.SeenUtc).DistinctBy(e => (e.WorldId, e.MobId, e.TerritoryId, e.Instance))
+            .OrderBy(e => e.SeenUtc).ToList();
+        if (relevant.Count > 0) RecoverNestAKills();
+        var added = AddNestEntries(capture, current, relevant, allowHistoryAge: true, maxAgeHours: maxAgeHours);
+        capture.LiveHistoryStatus = relevant.Count == 0
+            ? $"雀巢历史：暂无旧点 · {DateTime.Now:HH:mm:ss}"
+            : $"雀巢历史：存活旧点 {relevant.Count}，新增 {added} · {DateTime.Now:HH:mm:ss}";
+    }
+
+    private int AddNestEntries(NestCapture capture, uint current, IReadOnlyList<NestLiveEntry> entries,
+        bool allowHistoryAge = false, double maxAgeHours = 24.0)
     {
         if (entries.Count == 0 || ResolveMap == null) return 0;
         var s = capture.World == 0;
         var manager = s ? _s : _a;
         var worlds = _worlds.Get(current, []).ToDictionary(w => w.WorldID);
         var now = DateTime.UtcNow;
+        var minSeenUtc = allowHistoryAge ? now.AddHours(-maxAgeHours) : now.AddMinutes(-2);
         var candidates = new List<HuntTrainMob>();
         foreach (var entry in entries)
         {
@@ -294,7 +404,7 @@ public sealed partial class SonarChatRecorder
                 : StaleAReport(entry.WorldId, entry.MobId, entry.Instance, entry.SeenUtc)) continue;
             if (!worlds.TryGetValue(entry.WorldId, out var world) ||
                 world.WorldName != entry.WorldName || entry.Instance > 9 || entry.TerritoryId == 0 ||
-                entry.SeenUtc < now.AddMinutes(-2) || entry.SeenUtc > now.AddSeconds(10)) continue;
+                entry.SeenUtc < minSeenUtc || entry.SeenUtc > now.AddSeconds(10)) continue;
             // Allow fresher lastUpdated values, but never recreate a removed stop or revive a dead one.
             if (capture.Seen.Contains(key) && !manager.GetTrainRecords(entry.WorldId).Any(m =>
                     m.IsSameAs(entry.MobId, entry.Instance, entry.WorldId) && m.TerritoryID == entry.TerritoryId &&
@@ -302,6 +412,8 @@ public sealed partial class SonarChatRecorder
             if (entry.Rank == "SS" && !HuntMobMarkerPalette.IsSSMain(entry.MobId)) continue;
             var species = _hunts.RelaySpecies.FirstOrDefault(h => h.NameId == entry.MobId && h.Rank == entry.Rank);
             if (species == null || species.TerritoryId != 0 && species.TerritoryId != entry.TerritoryId) continue;
+            if (allowHistoryAge && entry.SeenUtc < now.AddHours(-Math.Min(maxAgeHours, CnWorldCatalog.GetALiveHistoryLookbackHours(species.Version))))
+                continue;
             var map = ResolveMap(entry.TerritoryId);
             if (map.MapId == 0 || map.Expansion + 2 != species.Version || !float.IsFinite(map.Scale) || map.Scale <= 0) continue;
             if (!s && !_a.ManualARecording && AcceptPatrolA != null &&

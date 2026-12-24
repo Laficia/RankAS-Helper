@@ -83,6 +83,25 @@ public static class CnWorldCatalog
     public static string? ResolveNestLabel(string worldName) =>
         !string.IsNullOrEmpty(worldName) && WorldToNestLabel.TryGetValue(worldName, out var label) ? label : null;
 
+    public static string? ResolveNestDcSlug(string? dc) => dc switch
+    {
+        "陆行鸟" => "LuXingNiao",
+        "猫小胖" => "MaoXiaoPang",
+        "莫古力" => "MoGuLi",
+        "豆豆柴" => "DouDouChai",
+        _ => null,
+    };
+
+    public static string ResolveDataCenter(uint worldId)
+    {
+        for (var i = 0; i < Entries.Count; i++)
+            if (Entries[i].WorldId == worldId) return Entries[i].DataCenter;
+        return string.Empty;
+    }
+
+    /// <summary>Default Nest A-rank history lookback aligned with Magic Bucket: 4A = 7.5h, others = 24h.</summary>
+    public static double GetALiveHistoryLookbackHours(int version) => version == 4 ? 7.5 : 24.0;
+
     private static Dictionary<string, string[]> BuildDcWorlds()
     {
         var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);

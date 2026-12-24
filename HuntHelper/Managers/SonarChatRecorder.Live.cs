@@ -165,6 +165,7 @@ public sealed partial class SonarChatRecorder
             _captureA ??= new(_a.RecordingGeneration);
         if (_captureA != null) ReadSonar(_captureA, false, now);
         TickNest(now);
+        TickNestALiveHistory(now);
         TickNestAKills(now);
         if (!_s.CanRecord || !_config.SRankTrain.HuntTrainCaptureSonar || !_client.IsLoggedIn)
         {

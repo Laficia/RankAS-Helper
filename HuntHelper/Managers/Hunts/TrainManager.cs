@@ -131,6 +131,8 @@ public class TrainManager : IDisposable
     private Func<uint, uint, uint, bool>? _recordFilter;
     internal long RecordingGeneration { get; private set; }
     internal bool ManualARecording { get; private set; }
+    internal IReadOnlyList<uint> ManualARecordingWorlds { get; private set; } = [];
+    internal int ManualARecordingVersion { get; private set; }
     internal string RecordingSummary { get; private set; } = string.Empty;
     public bool RecordTrain
     {
@@ -142,12 +144,15 @@ public class TrainManager : IDisposable
         }
     }
 
-    private void SetRecording(bool enabled, Func<uint, uint, uint, bool>? filter, bool manualA = false, string summary = "")
+    private void SetRecording(bool enabled, Func<uint, uint, uint, bool>? filter, bool manualA = false, string summary = "",
+        IReadOnlyList<uint>? manualWorlds = null, int manualVersion = 0)
     {
         _recordTrain = enabled;
         _recordFilter = filter;
         RecordingSummary = summary;
         ManualARecording = manualA;
+        ManualARecordingWorlds = manualA && manualWorlds != null ? manualWorlds : [];
+        ManualARecordingVersion = manualA ? manualVersion : 0;
         RecordingGeneration++;
     }
 
@@ -155,11 +160,12 @@ public class TrainManager : IDisposable
     {
         if (RecordingSuppressed || worlds.Count == 0 || worlds.Contains(0u) || version is < 2 or > 7) return;
         // Freeze the confirmed scope. Changing finder settings later cannot widen it.
-        var selected = worlds.ToHashSet();
-        var label = selected.Count == 1 && _worlds.TryGetValue(worlds[0], out var server)
+        var frozen = worlds.Distinct().ToArray();
+        var selected = frozen.ToHashSet();
+        var label = selected.Count == 1 && _worlds.TryGetValue(frozen[0], out var server)
             ? server.WorldName : $"{selected.Count} 服";
         SetRecording(true, (world, mob, _) => selected.Contains(world) && resolveVersion(mob) == version,
-            manualA: true, summary: $"{version}A · {label}");
+            manualA: true, summary: $"{version}A · {label}", manualWorlds: frozen, manualVersion: version);
     }
 
     internal void StartFinderRecording(Func<uint, uint, uint, bool> filter) => SetRecording(true, filter);
