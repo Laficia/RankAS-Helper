@@ -299,7 +299,8 @@ namespace HuntHelper
                 () => targets.Target is IBattleNpc targetNpc ? targetNpc.NameId : 0u,
                 (mob, hp, isTarget) => PointMacros.SendAAuto80Call(mob, hp, isTarget),
                 next => PointMacros.Send(next, "A"),
-                deadMob => TrainManager.SetDead(deadMob, true));
+                deadMob => TrainManager.SetDead(deadMob, true),
+                next => HuntTrainUI?.SelectMobAndOpenMap(next));
             HuntTrainUI = new HuntTrainUI(TrainManager, Configuration, NavigationManager, Automation, HuntFinderUI.ToggleWindow, MapUi.ToggleWindow, () => Automation.Session.Active,
                 () => Automation.Session.Stop(), mob => HuntManager.GetARankVersion(mob.MobID), HuntManager.ARankRoster,
                 relayStatus: () => SonarRecorder.CombinedAStatus, toggleOther: () => SRankUI?.ToggleWindow(), macros: PointMacros, toggleMacros: () => PointMacroUI.ToggleWindow("A"));

@@ -408,7 +408,7 @@ public partial class HuntTrainUI
             rows.Add(new("traffic-mode", "堵车模式", NativeFormKind.Check, _settings.EnableTrafficMacro.ToString(),
                 Tooltip: "默认关闭。开启后在 A 车悬浮条显示「堵车」按钮，自动发下一只怪最近大水晶等待（有分线则直接发 A 怪点位）。"));
             rows.Add(new("auto-broadcast", "自动播报", NativeFormKind.Check, _settings.ATrainAutoBroadcast.ToString(),
-                Tooltip: "默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在 功能 → 喊话模板 → A 80%播报 修改）；降至 30% 血自动播报下一站。"));
+                Tooltip: "默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在 功能 → 喊话模板 → A 80%播报 修改）；降至 30% 血自动播报下一站；击杀后再补发一次当前的下一站并自动切换地图标点。"));
             rows.Add(new("click-coord-map", "点击坐标同时打开地图", NativeFormKind.Check, _settings.ClickCoordOpensMap.ToString(),
                 Tooltip: "默认开启。点击怪行的「坐标」按钮时，与点击怪名一样弹出游戏地图并标点。"));
         }

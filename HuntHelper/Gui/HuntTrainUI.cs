@@ -726,7 +726,7 @@ public partial class HuntTrainUI : IDisposable
                         var autoBroadcast = _settings.ATrainAutoBroadcast;
                         if (ImGui.Checkbox("自动播报", ref autoBroadcast))
                         { _settings.ATrainAutoBroadcast = autoBroadcast; changed = true; }
-                        ImGuiUtil.ImGui_HoveredToolTip("默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在「功能 → 喊话模板 → A 80%播报」修改）；降至 30% 血自动播报下一站。");
+                        ImGuiUtil.ImGui_HoveredToolTip("默认关闭。开启后，本服当前地图的 A 怪开怪降至 80% 血自动报点（模板可在「功能 → 喊话模板 → A 80%播报」修改）；降至 30% 血自动播报下一站；击杀后再补发一次当前的下一站并自动切换地图标点。");
                         ImGui.TableNextRow();
                         ImGui.TableSetColumnIndex(0);
                         var clickCoordOpensMap = _settings.ClickCoordOpensMap;
@@ -851,6 +851,22 @@ public partial class HuntTrainUI : IDisposable
     {
         _selectedIndex = index;
         _trainManager.OpenMap(_mobList[index], true);
+    }
+
+    internal void SelectMobAndOpenMap(HuntTrainMob mob)
+    {
+        var list = _mobList;
+        for (var i = 0; i < list.Count; i++)
+        {
+            var m = list[i];
+            if (m.WorldID == mob.WorldID && m.TerritoryID == mob.TerritoryID && m.Instance == mob.Instance && m.MobID == mob.MobID)
+            {
+                _selectedIndex = i;
+                break;
+            }
+        }
+        if (mob.MapLink?.Payloads.Count > 0)
+            _trainManager.OpenMap(mob, true);
     }
 
     private string TeleportTooltip(HuntTrainMob mob, string problem)

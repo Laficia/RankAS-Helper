@@ -11,7 +11,7 @@ internal static class ATrainEnhancementsChecks
 {
     public static readonly (string Name, Action Run)[] Tests =
     [
-        ("A auto broadcaster fires 80% once, 30% next-station once, skips 80% if seen <= 30%, resets on full HP and honours opt-in toggle", AutoBroadcasterFlow),
+        ("A auto broadcaster fires 80% once, 30% next-station once, re-announces the same next station on kill, skips 80% if seen <= 30%, resets on full HP and honours opt-in toggle", AutoBroadcasterFlow),
         ("Traffic macro uses crystal flag without instance, direct spawn flag with instance, and new quick bar defaults persist", TrafficMacroAndQuickBarDefaults),
         ("Crystal offset stays beside aetheryte, clamps to map bounds, and new transfer/80% defaults never overwrite existing user macros", CrystalOffsetAndMacroDefaults),
         ("A all-world filter matches 7A, 6A, 5A, 4A, 65A and Other and feeds native menu items", AAllFilterMatchesAndMenu),
@@ -87,8 +87,9 @@ internal static class ATrainEnhancementsChecks
         broadcaster.Tick(9000, force: true);
         Check(broadcaster.LastStatus.Length == 0, "disabling resets status");
 
-        // Live death callback fires even while auto-broadcast is disabled, once per mob.
+        // Live death callback fires even while auto-broadcast is disabled, once per mob, without sending next-station.
         var killed = new List<uint>();
+        var killNexts = new List<uint>();
         var killWatcher = new ATrainAutoBroadcaster(
             () => false,
             () => false,
@@ -98,11 +99,73 @@ internal static class ATrainEnhancementsChecks
             () => [new(1001, 0, true)],
             () => 0u,
             (_, _, _) => { },
-            _ => { },
+            m => killNexts.Add(m.MobID),
             m => killed.Add(m.MobID));
         killWatcher.Tick(1000, force: true);
         killWatcher.Tick(2000, force: true);
-        Check(killed.Count == 1 && killed[0] == 1001, "live death callback fires once while auto-broadcast is off");
+        Check(killed.Count == 1 && killed[0] == 1001 && killNexts.Count == 0,
+            "live death callback fires once while auto-broadcast is off without announcing");
+
+        // Kill follow-up with 3 mobs: 80% -> 30% (mob2) -> kill mob1 (re-sends mob2, NOT mob3), even when busy at kill frame.
+        var m1 = AMob(2001, 1187, 1, new(10, 10));
+        var m2 = AMob(2002, 1187, 1, new(20, 20));
+        var m3 = AMob(2003, 1187, 1, new(30, 30));
+        var staleDead = AMob(2004, 1187, 1, new(5, 5), dead: true);
+        var q3 = new List<HuntTrainMob> { staleDead, m1, m2, m3 };
+        var live3 = new List<LiveAMobState> { new(2004, 0, true), new(2001, 75.0, false) };
+        var sent80_3 = new List<uint>();
+        var sentNext_3 = new List<uint>();
+        var mapSwitched_3 = new List<uint>();
+        var busy3 = false;
+        var b3 = new ATrainAutoBroadcaster(
+            () => true,
+            () => busy3,
+            () => true,
+            () => (101, 1187, 1),
+            () => q3,
+            () => live3,
+            () => 0u,
+            (mob, _, _) => sent80_3.Add(mob.MobID),
+            next => sentNext_3.Add(next.MobID),
+            dead => dead.Dead = true,
+            next => mapSwitched_3.Add(next.MobID));
+
+        b3.Tick(1000, force: true);
+        Check(sent80_3.SequenceEqual([2001u]) && sentNext_3.Count == 0 && mapSwitched_3.Count == 0, "m1 80% fires once and stale corpse is ignored");
+        live3[1] = new(2001, 25.0, false);
+        b3.Tick(2000, force: true);
+        Check(sentNext_3.SequenceEqual([2002u]) && mapSwitched_3.Count == 0, "m1 30% sends m2 without switching map yet");
+
+        // Busy during kill tick: m1 is marked dead immediately, map switches to m2 immediately, and m2 follow-up waits until unbusy.
+        busy3 = true;
+        live3[1] = new(2001, 0, true);
+        b3.Tick(3000, force: true);
+        Check(m1.Dead && sentNext_3.SequenceEqual([2002u]) && mapSwitched_3.SequenceEqual([2002u]),
+            "m1 kill marks dead and switches map to m2 immediately while macro follow-up waits for unbusy");
+        busy3 = false;
+        b3.Tick(4000, force: true);
+        Check(sentNext_3.SequenceEqual([2002u, 2002u]) && mapSwitched_3.SequenceEqual([2002u]),
+            "kill follow-up re-sends m2 (NOT m3) without switching map twice");
+        b3.Tick(5000, force: true);
+        Check(sentNext_3.SequenceEqual([2002u, 2002u]) && mapSwitched_3.SequenceEqual([2002u]), "kill follow-up does not repeat");
+
+        // HuntDeathMonitor pre-marking m2 dead before broadcaster sees live death still re-sends m3 and switches map once.
+        live3.Clear();
+        live3.Add(new(2002, 70.0, false));
+        b3.Tick(6000, force: true);
+        live3[0] = new(2002, 20.0, false);
+        b3.Tick(7000, force: true);
+        Check(sentNext_3.SequenceEqual([2002u, 2002u, 2003u]) && mapSwitched_3.SequenceEqual([2002u]), "m2 30% sends m3");
+        m2.Dead = true; // simulate HuntDeathMonitor setting Dead slightly before broadcaster tick
+        live3[0] = new(2002, 0, true);
+        b3.Tick(8000, force: true);
+        Check(sentNext_3.SequenceEqual([2002u, 2002u, 2003u, 2003u]) && mapSwitched_3.SequenceEqual([2002u, 2003u]),
+            "pre-marked death still re-sends m3 and switches map once");
+
+        // Last living mob killed sends nothing extra and does not switch map.
+        live3[0] = new(2003, 0, true);
+        b3.Tick(9000, force: true);
+        Check(m3.Dead && sentNext_3.Count == 4 && mapSwitched_3.Count == 2, "last living mob killed emits no extra next-station or map switch");
     }
 
     private static void TrafficMacroAndQuickBarDefaults()
