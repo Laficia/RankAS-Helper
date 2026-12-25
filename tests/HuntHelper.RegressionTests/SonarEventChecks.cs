@@ -52,6 +52,7 @@ internal static partial class SonarEventChecks
         ("Stale dead S-rank record revives when a fresh Sonar spawn arrives after 30 minutes", TestSRankStaleDeadRevival),
         ("S manual recording start immediately triggers Sonar relay + Nest sync even within A shared cooldown and guards rapid clicks", SManualSyncBypassesSharedCooldownWithGuard),
         ("S manual sync recovers prior S deaths before importing live snapshots", SManualSyncRecoversRecentKillsFirst),
+        ("A-only recording still catches A kills from zero-traffic local Sonar poll", AOnlyLocalSonarKillPollAndFreshNotifyGuard),
         ("Spawned SS bosses enter S train via chat, Sonar snapshot and Nest across multiple zones while minions stay excluded", SpawnedSSMainEntersSTrainMultiZoneAndKillSync),
     ];
     private sealed class Host : IChatGui, IGameGui

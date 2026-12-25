@@ -42,7 +42,7 @@ internal static partial class SonarEventChecks
             !f.Recorder.CombinedAStatus.Contains("雀巢"))
             throw new Exception("Nest A capture must use the visited world and preserve the board observation");
         f.Config.HuntTrainCaptureNest = false;
-        NestPoll(f, 40_000);
+        NestPoll(f, 70_000);
         if (reads != 1) throw new Exception("Disabled A source continued to poll");
     }
 
@@ -61,8 +61,12 @@ internal static partial class SonarEventChecks
         NestPoll(f, 0);
         if (calls == 0 || f.A.GetAllTrainRecords().Count != 0) throw new Exception("Finder leaked unselected Nest A");
         selected = true;
-        NestPoll(f, 30_000);
-        if (f.A.GetTrainRecords(101).Single().MobID != 1) throw new Exception("Selected Nest A missing");
+        // Open-once mode: continuing recording does not auto-poll Nest; explicit manual sync refreshes.
+        NestPoll(f, 90_000);
+        if (f.A.GetAllTrainRecords().Count != 0) throw new Exception("Ongoing recording unexpectedly auto-polled Nest");
+        f.Recorder.TriggerManualSync(false, 90_100);
+        NestPoll(f, 90_101);
+        if (f.A.GetTrainRecords(101).Single().MobID != 1) throw new Exception("Selected Nest A missing after manual sync");
     }
 
     private static void ManualAChat()
@@ -115,7 +119,7 @@ internal static partial class SonarEventChecks
         f.World = 0;
         f.Recorder.TickSRecording(1500);
         f.World = 102;
-        NestPoll(f, 31_000);
+        NestPoll(f, 91_000);
         if (f.A.GetAllTrainRecords().Count != 0) throw new Exception("Changing worlds reinserted a deleted stop");
     }
 
@@ -135,7 +139,7 @@ internal static partial class SonarEventChecks
         if (f.A.GetAllTrainRecords().Count != 0 || f.S.GetAllTrainRecords().Single().MobID != 2)
             throw new Exception("An old request reached the new A scope or S was interrupted");
         f.Recorder.ReadNest = _ => Task.FromResult<IReadOnlyList<NestLiveEntry>>([remote with { Instance = 3 }]);
-        NestPoll(f, 32_000);
+        NestPoll(f, 92_000);
         if (f.A.GetTrainRecords(102).Single().Instance != 3) throw new Exception("New A scope failed to load");
     }
 
@@ -156,20 +160,27 @@ internal static partial class SonarEventChecks
         };
         f.S.RecordTrain = f.A.RecordTrain = true;
         NestPoll(f, 0);
-        f.Recorder.TickSRecording(29_999);
+        f.Recorder.TickSRecording(89_999);
+        f.Recorder.TickSRecording(200_000);
         if (calls != 1 || f.A.GetAllTrainRecords().Single().MobID != 1 ||
             f.S.GetTrainRecords(101).Single().MobID != 2 || f.S.GetTrainRecords(102).Single().MobID != 2)
-            throw new Exception("Two recorders must share the request without applying the A world restriction to S");
+            throw new Exception("Two recorders must share one open-time request and never auto-poll while open");
         f.A.TrainRemove(f.A.GetTrainRecords(101).Single());
         var recorded = f.S.GetTrainRecords(101).Single().RecordedAtUtc;
-        NestPoll(f, 30_000);
+        f.Recorder.TriggerManualSync(true, 300_100);
+        NestPoll(f, 300_101);
         if (calls != 2 || f.A.GetAllTrainRecords().Count != 0 || f.S.GetAllTrainRecords().Count != 2)
-            throw new Exception("Repeated poll duplicated a row or restored a removed stop");
+            throw new Exception("Manual sync duplicated a row or restored a removed stop");
         var refreshed = f.S.GetTrainRecords(101).Single();
         if (refreshed.NestUpdatedUtc != updated || refreshed.RecordedAtUtc != recorded || refreshed.Position != s.Position ||
             f.S.GetTrainRecords(102).Single().NestUpdatedUtc != s.SeenUtc)
             throw new Exception("Nest refresh must only advance the matching board timestamp");
-        NestPoll(f, 60_000);
+        f.Recorder.TriggerManualSync(true, 310_000);
+        NestPoll(f, 310_001);
+        if (calls != 2)
+            throw new Exception("Manual sync within 5-minute Nest cooldown unexpectedly bypassed throttle");
+        f.Recorder.TriggerManualSync(true, 600_200);
+        NestPoll(f, 600_201);
         if (calls != 3 || f.S.GetTrainRecords(101).Single().NestUpdatedUtc != updated)
             throw new Exception("An older Nest report replaced a newer update");
     }
@@ -265,13 +276,13 @@ internal static partial class SonarEventChecks
 
         var row = NestASample() with { WorldId = 102, WorldName = "水晶塔" };
         f.Recorder.ReadNest = _ => Task.FromResult<IReadOnlyList<NestLiveEntry>>([row]);
-        NestPoll(f, 31_000);
+        NestPoll(f, 91_000);
         var existing = f.A.GetTrainRecords(102).Single();
         f.A.SetDead(existing, true);
         f.A.RecordTrain = false;
-        f.Recorder.TickSRecording(32_000);
+        f.Recorder.TickSRecording(92_000);
         f.A.RecordTrain = true;
-        NestPoll(f, 33_000);
+        NestPoll(f, 93_000);
         if (!f.A.GetAllTrainRecords().Single().Dead) throw new Exception("Nest restored an existing death");
     }
 

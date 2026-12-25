@@ -770,8 +770,8 @@ public partial class HuntTrainUI : IDisposable
             if (ImGui.Checkbox($"录制雀巢的存活 {_rankLabel} 怪", ref nest))
             { _settings.HuntTrainCaptureNest = nest; changed = true; }
             ImGuiUtil.ImGui_HoveredToolTip(_isS
-                ? "开录时读取雀巢全服播报，每 30 秒刷新。仅补录近 2 分钟内仍有血量的 S 怪，不覆盖已有记录。"
-                : "每 30 秒读取录制范围内近 2 分钟的存活播报。找怪时只收所选地图，巡逻时暂停补录。");
+                ? "开录时读取 1 次雀巢全服近 2 分钟存活播报（录制期间不再定时轮询），不覆盖已有记录。"
+                : "开录时读取 1 次雀巢存活播报与历史旧点（录制期间不再定时轮询）。找怪时只收所选地图，巡逻时暂停补录。");
         }
 
         void DrawSyncKillsCheck()
@@ -783,7 +783,7 @@ public partial class HuntTrainUI : IDisposable
                 else _config.SonarSyncAKills = syncKills;
                 changed = true;
             }
-            if (!_isS) ImGuiUtil.ImGui_HoveredToolTip("开录时按所选服务器和版本核对已录入的 A 怪。\n使用已开启的 Sonar 和雀巢，雀巢击杀查询间隔至少 2 分钟。\nSonar 聊天击杀播报仍可在停录时同步。");
+            if (!_isS) ImGuiUtil.ImGui_HoveredToolTip("开录时按所选服务器和版本核对已录入的 A 怪。\n使用已开启的 Sonar 和雀巢，雀巢击杀查询间隔至少 5 分钟。\nSonar 聊天击杀播报仍可在停录时同步。");
         }
 
         void DrawDeathMonitorCheck()

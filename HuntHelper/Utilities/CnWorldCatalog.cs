@@ -92,6 +92,13 @@ public static class CnWorldCatalog
         _ => null,
     };
 
+    public static string ResolveWorldName(uint worldId)
+    {
+        for (var i = 0; i < Entries.Count; i++)
+            if (Entries[i].WorldId == worldId) return Entries[i].WorldName;
+        return string.Empty;
+    }
+
     public static string ResolveDataCenter(uint worldId)
     {
         for (var i = 0; i < Entries.Count; i++)

@@ -82,7 +82,9 @@ internal sealed partial class NarrowRiftUI
     private void EnsureAfkFresh()
     {
         if (_afkTask != null) return;
-        var activeHunt = _afkSelectedHuntKey == KirlirgerHuntKey ? "Ihnuxokiy" : _afkSelectedHuntKey;
+        var activeHunt = !_afkAutoPickedZone && _afkSelectedHuntKey != KirlirgerHuntKey
+            ? NestDirectSpotService.AutoBestHuntKey
+            : (_afkSelectedHuntKey == KirlirgerHuntKey ? "Ihnuxokiy" : _afkSelectedHuntKey);
         if (_afkSnapshot == null || DateTimeOffset.UtcNow - _afkSnapshot.FetchedAt >= AfkAutoRefreshInterval)
         {
             RequestAfkFetch(forceRefresh: false, activeHuntKey: activeHunt);
@@ -106,6 +108,7 @@ internal sealed partial class NarrowRiftUI
             _afkPointsFetchedKeys.Clear();
         _afkReqHuntKey = targetHunt;
         var gen = Interlocked.Increment(ref _afkReqGen);
+        PrepareLocalSonarSnapshot?.Invoke();
         _afkTask = Task.Run(() => afkClient.FetchProgressiveAsync(dc, soon, forceRefresh, targetHunt, snap =>
         {
             if (Volatile.Read(ref _afkReqGen) == gen && !token.IsCancellationRequested)
@@ -168,7 +171,7 @@ internal sealed partial class NarrowRiftUI
 
         _afkSnapshot = snap;
         _afkError = "";
-        if (isFinal && !string.IsNullOrEmpty(_afkReqHuntKey))
+        if (isFinal && !string.IsNullOrEmpty(_afkReqHuntKey) && _afkReqHuntKey != NestDirectSpotService.AutoBestHuntKey)
             _afkPointsFetchedKeys.Add(_afkReqHuntKey);
 
         if (!_afkAutoPickedZone && snap.Blocks.Count > 0)
@@ -183,7 +186,10 @@ internal sealed partial class NarrowRiftUI
             }
             _afkSelectedHuntKey = bestKey;
             _afkAutoPickedZone = true;
-            if (isFinal && bestKey != KirlirgerHuntKey && !_afkPointsFetchedKeys.Contains(bestKey) && _afkTask == null)
+            // When fetched via AutoBestHuntKey, the backend already loaded green points for bestKey (no second request).
+            if (isFinal && _afkReqHuntKey == NestDirectSpotService.AutoBestHuntKey && bestKey != KirlirgerHuntKey)
+                _afkPointsFetchedKeys.Add(bestKey);
+            else if (isFinal && bestKey != KirlirgerHuntKey && !_afkPointsFetchedKeys.Contains(bestKey) && _afkTask == null)
                 RequestAfkFetch(forceRefresh: false, activeHuntKey: bestKey);
         }
         foreach (var b in snap.Blocks)
@@ -500,7 +506,7 @@ internal sealed partial class NarrowRiftUI
         var soonLbl = "含3h内";
         var soonW = !isKirl ? (ImGui.GetFrameHeight() + ImGui.CalcTextSize(soonLbl).X + 10f * scale) : 0f;
         var dcComboW = 84f * scale;
-        var refLbl = loading ? "拉取中…" : cooldown > 0 ? $"刷新 ({cooldown}s)" : "刷新";
+        var refLbl = loading ? "拉取中…" : cooldown > 0 ? $"刷新 ({FormatCooldownShort(cooldown)})" : "刷新";
         var refBtnW = ImGui.CalcTextSize(refLbl).X + pad2 + 4f * scale;
         var activeStamp = isKirl ? _kirlSnapshot?.FetchedAt : _afkSnapshot?.FetchedAt;
         var stamp = activeStamp.HasValue ? $"{activeStamp.Value.ToLocalTime():HH:mm}" : "";
@@ -554,8 +560,8 @@ internal sealed partial class NarrowRiftUI
         {
             var src = isKirl ? _kirlSnapshot?.SourceSummary : _afkSnapshot?.SourceSummary;
             ImGui.SetTooltip(cooldown > 0
-                ? $"刚刚已同步，{cooldown} 秒后可再次手动刷新（15 分钟共享缓存，抓到死亡才清除）"
-                : $"先秒出计时列表，再于后台温和补齐当前地图绿点；15 分钟共享缓存，抓到死亡才清除{(!string.IsNullOrEmpty(src) ? $"\n本次来源：{src}" : "")}");
+                ? $"刚刚已同步，{FormatCooldownLong(cooldown)}后可再次手动刷新（25 分钟共享缓存，抓到死亡才清除）"
+                : $"先秒出计时列表，再于后台温和补齐当前地图绿点；25 分钟共享缓存，抓到死亡才清除{(!string.IsNullOrEmpty(src) ? $"\n本次来源：{src}" : "")}");
         }
 
         if (stamp.Length > 0)
@@ -603,7 +609,7 @@ internal sealed partial class NarrowRiftUI
             if (ImGui.BeginChild("##AfkLoadingBox", new Vector2(-1, bodyHeight), true))
             {
                 var msg = loading
-                    ? (isKirl ? "正在拉取奥山奇里格计时列表（15 分钟缓存 · 抓到死亡才清除）…" : "正在拉取国服挂机 S 怪计时列表（15 分钟缓存 · 抓到死亡才清除）…")
+                    ? (isKirl ? "正在拉取奥山奇里格计时列表（25 分钟缓存 · 抓到死亡才清除）…" : "正在拉取国服挂机 S 怪计时列表（25 分钟缓存 · 抓到死亡才清除）…")
                     : "点击右上角「刷新」加载点位";
                 var avail = ImGui.GetContentRegionAvail();
                 ImGui.SetCursorPos(new Vector2(MathF.Max(12f, (avail.X - ImGui.CalcTextSize(msg).X) * 0.5f), avail.Y * 0.44f));

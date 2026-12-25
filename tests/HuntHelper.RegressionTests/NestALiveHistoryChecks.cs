@@ -11,7 +11,37 @@ internal static partial class SonarEventChecks
         ("Nest A live history parses timers and missing sightings while excluding killed mobs", RunReaderRules),
         ("Nest A live history caches per world/dc and backs off on HTTP 429", RunCacheAndBackoff),
         ("A recorder runs Nest live history once per opening with version lookback (4A=7.5h, 7A=24h)", () => { RunRecorderIntegration(); return Task.CompletedTask; }),
+        ("Nest and Bear HTTP clients send unified RankA-helper User-Agent header", RunUserAgentChecks),
     ];
+
+    private static async Task RunUserAgentChecks()
+    {
+        var seenUas = new List<string>();
+        var handler = new FuncHandler(req =>
+        {
+            seenUas.Add(req.Headers.UserAgent.ToString());
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("/timers?")) return JsonResponse("""{"type":"timers","region":"cn","rank":"A","results":[]}""");
+            if (url.Contains("/history?")) return JsonResponse("""{"type":"history","region":"cn","world":"HongChaChuan2","hasMore":false,"results":[]}""");
+            if (url.Contains("api/lastDeathTimers")) return JsonResponse("""{"timers":[]}""");
+            if (url.Contains("tracker.beartoolkit.com")) return JsonResponse("""<input name="csrfmiddlewaretoken" value="tok">""");
+            return JsonResponse("""{"results":[]}""");
+        });
+
+        using (var cache = new BucketFeedCache(handler))
+            _ = await cache.GetJsonOptionalAsync("https://nest.garlandtools.cn/api/hunts/snapshot?all_worlds=1&type=hunt", false, CancellationToken.None);
+        using (var nest = new NestLiveReader(handler))
+            _ = await nest.ReadALiveHistoryAsync([1201u], 24.0, CancellationToken.None);
+        using (var bear = new BearSKillClient(handler))
+            _ = await bear.QueryKillsAsync(["红茶川"], new Dictionary<string, uint>(), CancellationToken.None);
+
+        if (seenUas.Count < 3) throw new Exception($"Expected at least 3 requests, got {seenUas.Count}");
+        foreach (var ua in seenUas)
+        {
+            if (!ua.Contains("RankA-helper/") || !ua.Contains("github.com/Laficia/RankAS-Helper"))
+                throw new Exception($"Unexpected User-Agent header: '{ua}'");
+        }
+    }
 
     private sealed class FuncHandler(Func<HttpRequestMessage, HttpResponseMessage> send) : HttpMessageHandler
     {
@@ -110,12 +140,17 @@ internal static partial class SonarEventChecks
         if (queen.SeenUtc != DateTimeOffset.FromUnixTimeMilliseconds(missingAliveMs).UtcDateTime)
             throw new Exception("Original missing sighting timestamp was not preserved");
 
-        // Second call within TTL for 4A (7.5h) must reuse cache with 0 extra HTTP calls and filter out the 8h old mob.
+        // 4A live history lookback (7.5h) reuses cache with 0 extra HTTP calls.
         var rows4A = await reader.ReadALiveHistoryAsync([1201u], CnWorldCatalog.GetALiveHistoryLookbackHours(4), CancellationToken.None);
         if (requests.Count != 2) throw new Exception($"Expected cache hit, got {requests.Count} requests");
         var ids4A = rows4A.Select(r => r.MobId).Order().ToArray();
         if (!ids4A.SequenceEqual([13361u, 13502u]))
             throw new Exception($"4A live history lookback (7.5h) mismatch: [{string.Join(",", ids4A)}]");
+        if (!reader.HasFreshAKillsFromLiveHistory([1201u]))
+            throw new Exception("Expected fresh A kill cache flag after ReadALiveHistoryAsync");
+        var cachedAKills = reader.GetCachedAKillsFromLiveHistory([1201u]);
+        if (cachedAKills.Count != 1 || cachedAKills[0].MobId != 13443u || cachedAKills[0].KilledUtc == null || requests.Count != 2)
+            throw new Exception($"Expected 1 cached killed A record (13443) with 0 extra HTTP requests, got count={cachedAKills.Count}, reqs={requests.Count}");
     }
 
     private static async Task RunCacheAndBackoff()
@@ -186,8 +221,8 @@ internal static partial class SonarEventChecks
         // Restart as manual 7A -> 24h lookback; accepts 2h and 20h old missing mobs, never killed mob (instance 2).
         f.A.RecordTrain = false;
         f.BeginManualA(7, 102);
-        f.Recorder.TickSRecording(34_000);
-        f.Recorder.TickSRecording(34_001);
+        f.Recorder.TickSRecording(64_000);
+        f.Recorder.TickSRecording(64_001);
         if (calls != 2 || Math.Abs(lastHours - 24.0) > 0.001)
             throw new Exception($"Manual 7A expected 24h lookback (calls={calls}, hours={lastHours})");
         var rows = f.A.GetTrainRecords(102).OrderBy(r => r.Instance).ToArray();

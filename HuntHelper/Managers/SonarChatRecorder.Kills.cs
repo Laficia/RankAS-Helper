@@ -91,7 +91,18 @@ public sealed partial class SonarChatRecorder
                 return;
             }
             if (_nestSession == null) return;
-            _nextKillQuery = now + 120_000;
+            // Skip redundant /history?outcome=killed request when ReadALiveHistoryAsync already holds a fresh cache,
+            // AND still apply any confirmed kills captured in that history page so dead A ranks are marked gray.
+            if (ReadNestKills == null && NestReader != null && NestReader.HasFreshAKillsFromLiveHistory(worlds))
+            {
+                _killWorlds = worlds;
+                var cachedKills = NestReader.GetCachedAKillsFromLiveHistory(worlds);
+                _killCache = cachedKills;
+                capture.HistoryChecked = true;
+                ApplyNestAKills(capture, cachedKills);
+                return;
+            }
+            _nextKillQuery = now + 300_000;
             _killWorlds = worlds;
             _killCache = null;
             _killOwner = capture;

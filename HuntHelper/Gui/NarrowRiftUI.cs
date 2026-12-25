@@ -55,6 +55,7 @@ internal sealed partial class NarrowRiftUI : IDisposable
     private int _afkKillDirty;
     private int _kirlKillDirty;
     internal Func<uint, uint, uint, uint, bool>? FocusSTrainRecord { get; set; }
+    internal Action? PrepareLocalSonarSnapshot { get; set; }
 
     /// <summary>
     /// Marks a point-center mob stale after a local kill evicted its cache entry.

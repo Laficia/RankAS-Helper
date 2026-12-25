@@ -395,8 +395,8 @@ public partial class HuntTrainUI
                     : "开录时补录 Sonar 存活列表，之后接收聊天播报。只收所选服和版本，找怪时按任务地图筛选。"),
             new("capture-nest", $"录制雀巢的存活 {_rankLabel} 怪", NativeFormKind.Check, _settings.HuntTrainCaptureNest.ToString(),
                 Tooltip: _isS
-                    ? "开录时读取雀巢全服播报，每 30 秒刷新。仅补录近 2 分钟内仍有血量的 S 怪，不覆盖已有记录。"
-                    : "每 30 秒读取录制范围内近 2 分钟的存活播报。找怪时只收所选地图，巡逻时暂停补录。"),
+                    ? "开录时读取 1 次雀巢全服近 2 分钟存活播报（录制期间不再定时轮询），不覆盖已有记录。"
+                    : "开录时读取 1 次雀巢存活播报与历史旧点（录制期间不再定时轮询）。找怪时只收所选地图，巡逻时暂停补录。"),
             new("sync-kills", _isS ? "同步 Sonar S 怪击杀标记" : "同步 A 怪击杀标记", NativeFormKind.Check,
                 (_isS ? _config.SonarSyncSKills : _config.SonarSyncAKills).ToString()),
             new("death-monitor", $"自动监测 {_rankLabel} 怪死亡", NativeFormKind.Check,

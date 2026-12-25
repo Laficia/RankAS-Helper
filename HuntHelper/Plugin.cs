@@ -215,11 +215,45 @@ namespace HuntHelper
             Automation = new HuntAutomationManager(clientState, playerState, objectTable, condition, aeth, dataManager,
                 TrainManager, HuntManager, NavigationManager, MapDataManager, Configuration, pluginInterface, gameConfig, framework, commandManager, gameGui, SRankManager);
             var sonarReader = new SonarLiveReader(commandManager);
-            var nestReader = new NestLiveReader();
+            BucketCache = new BucketFeedCache(
+                diskCachePath: Path.Combine(pluginInterface.ConfigDirectory.FullName, "point-center-cache.json"));
+            BucketCache.LocalSKillsProvider = () =>
+            {
+                if (!sonarReader.TryReadSKills(out var kills, out _) || kills.Count == 0) return [];
+                var list = new System.Collections.Generic.List<(uint MobId, string WorldName, uint Instance, long KilledMs)>(kills.Count);
+                for (var i = 0; i < kills.Count; i++)
+                {
+                    var k = kills[i];
+                    if (k.KilledUtc is not { } kt) continue;
+                    var wName = CnWorldCatalog.ResolveWorldName(k.WorldId);
+                    if (string.IsNullOrEmpty(wName)) continue;
+                    list.Add((k.MobId, wName, k.Instance, new DateTimeOffset(DateTime.SpecifyKind(kt, DateTimeKind.Utc)).ToUnixTimeMilliseconds()));
+                }
+                return list;
+            };
+            BucketCache.LocalObservationsProvider = territoryId =>
+            {
+                return sonarReader.TryReadABObservations(
+                    territoryId,
+                    wid => CnWorldCatalog.ResolveWorldName(wid),
+                    tid =>
+                    {
+                        var zone = dataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().GetRowOrDefault(tid);
+                        if (zone == null || zone.Value.Map.ValueNullable is not { } map || map.TerritoryType.RowId != tid)
+                            return 0f;
+                        return map.SizeFactor;
+                    },
+                    out var obs)
+                    ? obs
+                    : [];
+            };
+            var nestReader = new NestLiveReader(BucketCache);
             SonarRecorder = new SonarChatRecorder(chatGui, clientState, dataManager, HuntManager, TrainManager, SRankManager,
                 Configuration, Automation.GetMapInstances)
             {
                 ReadSnapshot = sonarReader.TryRead,
+                ReadLocalAKills = () => sonarReader.TryReadAKills(out var ak, out _) ? ak : [],
+                ReadLocalSKills = () => sonarReader.TryReadSKills(out var sk, out _) ? sk : [],
                 RequestRelayData = sonarReader.TryRequestRelayData,
                 NestReader = nestReader,
                 ResolveMap = territory =>
@@ -433,7 +467,6 @@ namespace HuntHelper
             SRankUI.ChooseThanks = PointMacroUI.OpenThanksChoices;
             PointMacroUI.SaveTrigger = (mob, people) =>
                 SRankUI.SelectedMacroMob == mob && SRankManager.SaveTrigger(mob, people);
-            BucketCache = new BucketFeedCache();
             RiftBucket = new NarrowRiftBucketClient(BucketCache);
             AfkSpots = new AfkSpotClient(sharedCache: BucketCache);
             Kirlirger = new KirlirgerClient(sharedCache: BucketCache);
@@ -451,8 +484,17 @@ namespace HuntHelper
                 () => playerState.CurrentWorld.RowId, () => clientState.TerritoryType)
             {
                 FocusSTrainRecord = SRankUI.FocusRecord,
+                PrepareLocalSonarSnapshot = () =>
+                {
+                    BucketCache.RefreshLocalSKillsFromProvider();
+                    BucketCache.RefreshLocalObservationsOnGameThread([
+                        NarrowRiftBucketClient.TerritoryId,
+                        KirlirgerClient.TerritoryId,
+                        1188u, 956u, 816u,
+                    ]);
+                },
             };
-            SonarRecorder.SKillObserved += OnPointCenterSKill;
+            SonarRecorder.SKillObservedTimed += OnPointCenterSKillTimed;
             SRankManager.ManualDeadStateChanged += OnSRankManualDeadChanged;
             SSMinionBroadcast.MinionAlertTriggered += territoryId =>
                 SRankUI.RiftWindow?.OpenFromSSAlert(territoryId, playerState.CurrentWorld.RowId);
@@ -507,8 +549,8 @@ namespace HuntHelper
             CommandManager.AddHandler(MapWindowPresetTwoSave, new CommandInfo(SavePresetTwoCommand) { HelpMessage = GuiResources.PluginText["/hh2save helpmessage"] });
             CommandManager.AddHandler(HuntTrainWindowCommand, new CommandInfo(HuntTrainCommand) { HelpMessage = GuiResources.PluginText["/hht helpmessage"] });
             CommandManager.AddHandler(SRankWindowCommand, new CommandInfo((_, _) => ToggleHuntTrainUI(SRankUI, sRank: true)) { HelpMessage = "打开独立S怪记录窗口" });
-            CommandManager.AddHandler("/hhsn",new CommandInfo((_,__)=>SRankUI.GetNextMobCommand()){HelpMessage="发送当前S怪标签中的下一只坐标到聊天"});
-            CommandManager.AddHandler("/hhsna",new CommandInfo((_,__)=>SRankUI.GetNextMobNearestAetheryte()){HelpMessage="发送下一只S怪的最近水晶坐标到聊天"});
+            CommandManager.AddHandler("/hhsn", new CommandInfo((_, __) => SRankUI.GetNextMobCommand()) { HelpMessage = "发送当前S怪标签中的下一只坐标到聊天" });
+            CommandManager.AddHandler("/hhsna", new CommandInfo((_, __) => SRankUI.GetNextMobNearestAetheryte()) { HelpMessage = "发送下一只S怪的最近水晶坐标到聊天" });
             CommandManager.AddHandler(NextHuntInTrainCommand, new CommandInfo(GetNextMobCommand) { HelpMessage = GuiResources.PluginText["/hhn helpmessage"] });
             CommandManager.AddHandler(NextHuntInTrainAetheryteCommand, new CommandInfo(GetNextMobAetheryteCommand) { HelpMessage = GuiResources.PluginText["/hhna helpmessage"] }); //todo replace msg
 #if DEBUG
@@ -567,18 +609,24 @@ namespace HuntHelper
         private void OnSRankManualDeadChanged(HuntHelper.Managers.Hunts.Models.HuntTrainMob mob)
         {
             if (mob.Dead && !string.IsNullOrWhiteSpace(mob.WorldName))
-                OnPointCenterSKill(mob.MobID, mob.TerritoryID, mob.WorldName);
+            {
+                var killedUtc = mob.LatestKillUtc ?? DateTime.UtcNow;
+                OnPointCenterSKillTimed(mob.MobID, mob.TerritoryID, mob.WorldName, mob.Instance, killedUtc);
+            }
         }
 
-        private void OnPointCenterSKill(uint mobId, uint territoryId, string worldName)
+        private void OnPointCenterSKillTimed(uint mobId, uint territoryId, string worldName, uint instance, DateTime killedUtc)
         {
-            STriggerOverlay.NotifyMobKilled(mobId, territoryId, worldName);
+            var utc = killedUtc.Kind == DateTimeKind.Utc ? killedUtc : DateTime.SpecifyKind(killedUtc, DateTimeKind.Utc);
+            // Only clear the trigger overlay counter on fresh kills (<= 30 min old).
+            if (utc >= DateTime.UtcNow.AddMinutes(-30))
+                STriggerOverlay.NotifyMobKilled(mobId, territoryId, worldName);
             if (!TryResolvePointCenterMob(mobId, out var resolvedTerritory, out var huntKey)) return;
             var targetTerritory = resolvedTerritory != 0 ? resolvedTerritory : territoryId;
             var worldLabel = CnWorldCatalog.WorldToNestLabel.TryGetValue(worldName, out var lbl) ? lbl : "";
-            var evicted = BucketCache.InvalidateMobDeath(mobId, targetTerritory, huntKey, worldName, worldLabel, invalidateTimers: true);
-            if (evicted)
-                SRankUI.RiftWindow?.NotifyMobKilled(mobId);
+            BucketCache.RecordLocalSKill(mobId, worldName, instance, new DateTimeOffset(utc).ToUnixTimeMilliseconds());
+            // Evict only that world's Bear cache locally; never force an immediate Nest refetch storm on every connected client.
+            BucketCache.InvalidateMobDeath(mobId, targetTerritory, huntKey, worldName, worldLabel, invalidateTimers: false);
         }
 
         private static bool TryResolvePointCenterMob(uint mobId, out uint territoryId, out string huntKey)
@@ -613,7 +661,7 @@ namespace HuntHelper
         public void Dispose()
         {
             ChatGui.ChatMessage -= OnAutoBroadcastChat;
-            SonarRecorder.SKillObserved -= OnPointCenterSKill;
+            SonarRecorder.SKillObservedTimed -= OnPointCenterSKillTimed;
             SRankManager.ManualDeadStateChanged -= OnSRankManualDeadChanged;
             PluginInterface.UiBuilder.Draw -= DrawUI;
             _copyLabelFont?.Dispose();

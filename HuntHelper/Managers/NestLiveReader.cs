@@ -29,15 +29,21 @@ internal sealed class NestLiveReader : IDisposable
     private const long ALiveHistoryLookbackMs = (long)(24.5 * 60 * 60 * 1000);
     private const long ALiveKillGraceMs = 30_000;
     private const int ALiveHistoryPageLimit = 200;
-    private const int ALiveHistoryMaxPages = 2;
+    private const int ALiveHistoryMaxPages = 1;
+    internal const int MaxALiveHistoryWorldsPerRequest = 5;
     private const long KillClockSkewMs = 15_000;
     private const long MaxAgeMs = 120_000;
     private const long ClockSkewMs = 10_000;
-    private static readonly TimeSpan SKillCacheTtl = TimeSpan.FromSeconds(45);
-    private static readonly TimeSpan ATimersCacheTtl = TimeSpan.FromSeconds(120);
-    private static readonly TimeSpan AWorldHistoryCacheTtl = TimeSpan.FromSeconds(180);
-    private readonly HttpClient client;
+    private static readonly TimeSpan SnapshotShareTtl = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan SKillCacheTtl = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ATimersCacheTtl = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan AWorldHistoryCacheTtl = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan NetworkFailureBackoff = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan DefaultALivePacingDelay = TimeSpan.FromMilliseconds(800);
+    private readonly BucketFeedCache? _sharedCache;
+    private readonly HttpClient? client;
     private readonly Func<DateTimeOffset> _utcNow;
+    private readonly TimeSpan _aLivePacingDelay;
     private readonly object _sKillCacheLock = new();
     private readonly Dictionary<(uint WorldId, string Rank), (DateTimeOffset CheckedAt, IReadOnlyList<NestLiveEntry> Records)> _sKillCache = new();
     private DateTimeOffset _sKillBackoffUntil;
@@ -51,25 +57,58 @@ internal sealed class NestLiveReader : IDisposable
         uint MobId, uint WorldId, string WorldName, uint TerritoryId, uint Instance,
         Vector2 Position, long SeenMs, bool IsLive);
 
+    internal sealed record AWorldKillRecord(
+        uint WorldId, string WorldName, uint MobId, uint TerritoryId, uint Instance, long KilledMs);
+
     internal sealed record AWorldHistoryCache(
         Dictionary<(uint WorldId, uint MobId, uint TerritoryId, uint Instance), AHistoryCandidate> Missing,
         Dictionary<(uint WorldId, uint MobId, uint TerritoryId, uint Instance), AHistoryCandidate> Live,
-        Dictionary<(uint WorldId, uint MobId, uint Instance), long> KillMs);
+        Dictionary<(uint WorldId, uint MobId, uint Instance), long> KillMs,
+        Dictionary<(uint WorldId, uint MobId, uint TerritoryId, uint Instance), AWorldKillRecord> KillDetails);
 
-    internal NestLiveReader() : this(new HttpClientHandler
+    internal NestLiveReader(BucketFeedCache? sharedCache = null)
     {
-        AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = DecompressionMethods.All
-    }) { }
+        _utcNow = () => DateTimeOffset.UtcNow;
+        if (sharedCache != null)
+        {
+            _sharedCache = sharedCache;
+            _aLivePacingDelay = TimeSpan.Zero; // Shared BucketFeedCache enforces 800ms pacing + concurrency gate + 429 breaker.
+        }
+        else
+        {
+            _aLivePacingDelay = DefaultALivePacingDelay;
+            client = new HttpClient(new HttpClientHandler
+            {
+                AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = DecompressionMethods.All
+            })
+            {
+                Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 2 * 1024 * 1024
+            };
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd(BucketFeedCache.DefaultUserAgent);
+        }
+    }
 
-    internal NestLiveReader(HttpMessageHandler handler, Func<DateTimeOffset>? utcNow = null)
+    internal NestLiveReader(HttpMessageHandler handler, Func<DateTimeOffset>? utcNow = null, TimeSpan? aLivePacingDelay = null)
     {
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _aLivePacingDelay = aLivePacingDelay ?? TimeSpan.Zero;
         client = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 2 * 1024 * 1024
         };
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("RankA-helper");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(BucketFeedCache.DefaultUserAgent);
+    }
+
+    private async Task<byte[]> GetBytesSharedOrDirectAsync(string uri, TimeSpan? cacheTtl, CancellationToken token)
+    {
+        if (_sharedCache != null)
+        {
+            var (bytes, _) = await _sharedCache.GetNestBytesAsync(uri, cacheTtl, token).ConfigureAwait(false);
+            return bytes;
+        }
+        return await client!.GetByteArrayAsync(uri, token).ConfigureAwait(false);
     }
 
     internal async Task<IReadOnlyList<NestLiveEntry>> ReadAsync(CancellationToken token)
@@ -78,7 +117,7 @@ internal sealed class NestLiveReader : IDisposable
         if (Interlocked.Exchange(ref pending, 1) != 0) throw new InvalidOperationException("雀巢正在读取。");
         try
         {
-            var bytes = await client.GetByteArrayAsync(Endpoint, token).ConfigureAwait(false);
+            var bytes = await GetBytesSharedOrDirectAsync(Endpoint, SnapshotShareTtl, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             var entries = Parse(bytes, DateTimeOffset.UtcNow);
             token.ThrowIfCancellationRequested();
@@ -163,7 +202,8 @@ internal sealed class NestLiveReader : IDisposable
             var from = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - KillAgeMs;
             var labels = string.Join(",", selected.Select(HistoryLabel));
             var uri = FormattableString.Invariant($"{History}&from={from}&worlds={labels}");
-            var bytes = await client.GetByteArrayAsync(uri, token).ConfigureAwait(false);
+            // Pass cacheTtl: null because TickNestAKills already enforces a 5-min cooldown and `from=` varies per millisecond.
+            var bytes = await GetBytesSharedOrDirectAsync(uri, cacheTtl: null, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             var entries = ParseAKills(bytes, DateTimeOffset.UtcNow);
             token.ThrowIfCancellationRequested();
@@ -197,7 +237,7 @@ internal sealed class NestLiveReader : IDisposable
                 now < prior.CheckedAt || now - prior.CheckedAt >= SKillCacheTtl).ToArray();
             if (expiredS.Length == 0 && expiredSS.Length == 0)
                 return CollectCachedSKillsLocked(selectedS, selectedSS);
-            if (now < _sKillBackoffUntil)
+            if (now < _sKillBackoffUntil || (_sharedCache?.IsNestPaused ?? false))
                 throw new InvalidOperationException("雀巢限流，已跳过雀巢");
         }
 
@@ -241,23 +281,57 @@ internal sealed class NestLiveReader : IDisposable
     {
         var labels = string.Join(",", worlds.Select(HistoryLabel));
         var uri = FormattableString.Invariant($"{HistoryBase}&rank={rank}&from={fromMs}&worlds={labels}");
-        using var response = await client.GetAsync(uri, token).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
+        byte[] bytes;
+        if (_sharedCache != null)
         {
-            var now = _utcNow();
-            var fallback = response.StatusCode == HttpStatusCode.TooManyRequests ? 60 : 30;
-            var header = response.Headers.RetryAfter;
-            var delay = header?.Delta ?? TimeSpan.FromSeconds(fallback);
-            var until = header?.Date ?? (delay < TimeSpan.FromMinutes(10) ? now + delay : now + TimeSpan.FromSeconds(fallback));
-            lock (_sKillCacheLock)
+            try
             {
-                if (_sKillBackoffUntil < until) _sKillBackoffUntil = until;
+                (bytes, _) = await _sharedCache.GetNestBytesAsync(uri, cacheTtl: null, token).ConfigureAwait(false);
             }
-            throw new InvalidOperationException("雀巢限流或维护中，已跳过雀巢");
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch
+            {
+                var until = _sharedCache.IsNestPaused ? _sharedCache.NestPausedUntil : _utcNow() + NetworkFailureBackoff;
+                lock (_sKillCacheLock)
+                {
+                    if (_sKillBackoffUntil < until) _sKillBackoffUntil = until;
+                }
+                throw;
+            }
         }
-        response.EnsureSuccessStatusCode();
-        var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+        else
+        {
+            try
+            {
+                using var response = await client!.GetAsync(uri, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
+                {
+                    var now = _utcNow();
+                    var fallback = response.StatusCode == HttpStatusCode.TooManyRequests ? 60 : 30;
+                    var header = response.Headers.RetryAfter;
+                    var delay = header?.Delta ?? TimeSpan.FromSeconds(fallback);
+                    var until = header?.Date ?? (delay < TimeSpan.FromMinutes(10) ? now + delay : now + TimeSpan.FromSeconds(fallback));
+                    lock (_sKillCacheLock)
+                    {
+                        if (_sKillBackoffUntil < until) _sKillBackoffUntil = until;
+                    }
+                    throw new InvalidOperationException("雀巢限流或维护中，已跳过雀巢");
+                }
+                response.EnsureSuccessStatusCode();
+                bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch
+            {
+                var until = _utcNow() + NetworkFailureBackoff;
+                lock (_sKillCacheLock)
+                {
+                    if (_sKillBackoffUntil < until) _sKillBackoffUntil = until;
+                }
+                throw;
+            }
+        }
         token.ThrowIfCancellationRequested();
         return ParseKills(bytes, _utcNow(), rank).Where(e => worlds.Contains(e.WorldId)).ToArray();
     }
@@ -319,16 +393,69 @@ internal sealed class NestLiveReader : IDisposable
     /// Fetches living A-rank sightings (including history rows archived as "missing" whose last report
     /// is newer than the latest kill time + 30s) aligned with Magic Bucket's rules. Killed rows are never returned.
     /// </summary>
+    /// <summary>
+    /// Returns true when every requested world already has a fresh (5-min) A-rank history cache entry
+    /// fetched by ReadALiveHistoryAsync, so TickNestAKills can skip a redundant outcome=killed request.
+    /// </summary>
+    internal bool HasFreshAKillsFromLiveHistory(IReadOnlyList<uint> worlds)
+    {
+        var selected = worlds.Where(id => HistoryLabel(id) != null).Distinct().ToArray();
+        if (selected.Length == 0) return false;
+        var now = _utcNow();
+        lock (_aLiveCacheLock)
+        {
+            foreach (var id in selected)
+            {
+                var label = HistoryLabel(id)!;
+                if (!_aWorldHistoryCache.TryGetValue(label, out var hit) ||
+                    now < hit.CheckedAt || now - hit.CheckedAt >= AWorldHistoryCacheTtl)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Returns recent (<= 6h) confirmed A-rank kills already captured inside the 15-min A-world history cache
+    /// so TickNestAKills can mark existing stops dead with 0 additional HTTP requests.
+    /// </summary>
+    internal IReadOnlyList<NestLiveEntry> GetCachedAKillsFromLiveHistory(IReadOnlyList<uint> worlds)
+    {
+        var selected = worlds.Where(id => HistoryLabel(id) != null).Distinct().ToArray();
+        if (selected.Length == 0) return [];
+        var now = _utcNow();
+        var minMs = now.ToUnixTimeMilliseconds() - KillAgeMs;
+        var maxMs = now.ToUnixTimeMilliseconds() + KillClockSkewMs;
+        var results = new List<NestLiveEntry>();
+        lock (_aLiveCacheLock)
+        {
+            foreach (var id in selected)
+            {
+                var label = HistoryLabel(id)!;
+                if (!_aWorldHistoryCache.TryGetValue(label, out var hit) ||
+                    now < hit.CheckedAt || now - hit.CheckedAt >= AWorldHistoryCacheTtl)
+                    continue;
+                foreach (var k in hit.Entry.KillDetails.Values)
+                {
+                    if (k.WorldId != id || k.KilledMs < minMs || k.KilledMs > maxMs) continue;
+                    var killedUtc = DateTimeOffset.FromUnixTimeMilliseconds(k.KilledMs).UtcDateTime;
+                    results.Add(new(k.MobId, k.WorldId, k.WorldName, k.TerritoryId, k.Instance, default, killedUtc, "A", killedUtc));
+                }
+            }
+        }
+        return results;
+    }
+
     internal async Task<IReadOnlyList<NestLiveEntry>> ReadALiveHistoryAsync(
         IReadOnlyList<uint> worlds, double maxAgeHours, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var selected = worlds.Where(id => HistoryLabel(id) != null).Distinct().ToArray();
+        var selected = worlds.Where(id => HistoryLabel(id) != null).Distinct().Take(MaxALiveHistoryWorldsPerRequest).ToArray();
         if (selected.Length == 0 || !double.IsFinite(maxAgeHours) || maxAgeHours <= 0) return [];
         var now = _utcNow();
         lock (_aLiveCacheLock)
         {
-            if (now < _aLiveBackoffUntil)
+            if (now < _aLiveBackoffUntil || (_sharedCache?.IsNestPaused ?? false))
                 throw new InvalidOperationException("雀巢限流，已跳过历史补全");
         }
         if (Interlocked.Exchange(ref pendingALive, 1) != 0)
@@ -343,24 +470,26 @@ internal sealed class NestLiveReader : IDisposable
             // Require a valid timer kill baseline before trusting any "missing" history sighting.
             var timerKills = await FetchATimerKillsAsync(selected, now, token).ConfigureAwait(false);
             var worldHistories = new Dictionary<uint, AWorldHistoryCache>(selected.Length);
-            using var gate = new SemaphoreSlim(2, 2);
-            var tasks = selected.Select(async worldId =>
+            using var gate = new SemaphoreSlim(1, 1);
+            var fetchedAny = false;
+            for (var i = 0; i < selected.Length; i++)
             {
+                var worldId = selected[i];
                 await gate.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
+                    if (fetchedAny && _aLivePacingDelay > TimeSpan.Zero)
+                        await Task.Delay(_aLivePacingDelay, token).ConfigureAwait(false);
                     var label = HistoryLabel(worldId)!;
                     var hist = await FetchAWorldHistoryAsync(worldId, label, fromMs, token).ConfigureAwait(false);
-                    return (worldId, hist);
+                    worldHistories[worldId] = hist;
+                    fetchedAny = true;
                 }
                 finally
                 {
                     gate.Release();
                 }
-            }).ToArray();
-
-            var pairs = await Task.WhenAll(tasks).ConfigureAwait(false);
-            foreach (var (worldId, hist) in pairs) worldHistories[worldId] = hist;
+            }
 
             var results = new List<NestLiveEntry>();
             foreach (var worldId in selected)
@@ -457,7 +586,7 @@ internal sealed class NestLiveReader : IDisposable
                 throw new InvalidOperationException("雀巢限流，已跳过历史补全");
         }
 
-        var merged = new AWorldHistoryCache(new(), new(), new());
+        var merged = new AWorldHistoryCache(new(), new(), new(), new());
         var offset = 0;
         for (var page = 0; page < ALiveHistoryMaxPages; page++)
         {
@@ -487,25 +616,56 @@ internal sealed class NestLiveReader : IDisposable
 
     private async Task<byte[]> GetALiveBytesAsync(string uri, CancellationToken token)
     {
-        using var response = await client.GetAsync(uri, token).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
+        if (_sharedCache != null)
         {
-            var now = _utcNow();
-            var fallback = response.StatusCode == HttpStatusCode.TooManyRequests ? 60 : 30;
-            var header = response.Headers.RetryAfter;
-            var delay = header?.Delta ?? TimeSpan.FromSeconds(fallback);
-            var until = header?.Date ?? (delay < TimeSpan.FromMinutes(10) ? now + delay : now + TimeSpan.FromSeconds(fallback));
+            try
+            {
+                var (bytes, _) = await _sharedCache.GetNestBytesAsync(uri, cacheTtl: null, token).ConfigureAwait(false);
+                return bytes;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch
+            {
+                var until = _sharedCache.IsNestPaused ? _sharedCache.NestPausedUntil : _utcNow() + NetworkFailureBackoff;
+                lock (_aLiveCacheLock)
+                {
+                    if (_aLiveBackoffUntil < until) _aLiveBackoffUntil = until;
+                }
+                throw;
+            }
+        }
+        try
+        {
+            using var response = await client!.GetAsync(uri, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
+            {
+                var now = _utcNow();
+                var fallback = response.StatusCode == HttpStatusCode.TooManyRequests ? 60 : 30;
+                var header = response.Headers.RetryAfter;
+                var delay = header?.Delta ?? TimeSpan.FromSeconds(fallback);
+                var until = header?.Date ?? (delay < TimeSpan.FromMinutes(10) ? now + delay : now + TimeSpan.FromSeconds(fallback));
+                lock (_aLiveCacheLock)
+                {
+                    if (_aLiveBackoffUntil < until) _aLiveBackoffUntil = until;
+                }
+                throw new InvalidOperationException("雀巢限流或维护中，已跳过历史补全");
+            }
+            response.EnsureSuccessStatusCode();
+            var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return bytes;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch
+        {
+            var until = _utcNow() + NetworkFailureBackoff;
             lock (_aLiveCacheLock)
             {
                 if (_aLiveBackoffUntil < until) _aLiveBackoffUntil = until;
             }
-            throw new InvalidOperationException("雀巢限流或维护中，已跳过历史补全");
+            throw;
         }
-        response.EnsureSuccessStatusCode();
-        var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        return bytes;
     }
 
     internal static Dictionary<(uint WorldId, uint MobId, uint Instance), long> ParseATimerKills(
@@ -611,6 +771,9 @@ internal sealed class NestLiveReader : IDisposable
                     var kKey = (worldId, mobId, inst);
                     if (!target.KillMs.TryGetValue(kKey, out var prevK) || rowStamp > prevK)
                         target.KillMs[kKey] = rowStamp;
+                    var dKey = (worldId, mobId, territoryId, inst);
+                    if (!target.KillDetails.TryGetValue(dKey, out var prevD) || rowStamp > prevD.KilledMs)
+                        target.KillDetails[dKey] = new(worldId, worldName, mobId, territoryId, inst, rowStamp);
                 }
                 continue;
             }
@@ -664,5 +827,5 @@ internal sealed class NestLiveReader : IDisposable
             number.ValueKind == JsonValueKind.String && float.TryParse(number.GetString(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
     }
 
-    public void Dispose() => client.Dispose();
+    public void Dispose() => client?.Dispose();
 }

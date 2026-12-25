@@ -19,6 +19,7 @@ public sealed partial class SonarChatRecorder
     internal Action? SaveWorldOrder { get; set; }
 
     internal event Action<uint, uint, string>? SKillObserved;
+    internal event Action<uint, uint, string, uint, DateTime>? SKillObservedTimed;
     private bool _sRecording;
     private readonly Dictionary<(uint World, uint Mob, uint Territory, uint Instance), DateTime> _sKills = new();
 
@@ -37,7 +38,10 @@ public sealed partial class SonarChatRecorder
             updated = true;
         }
         if (notify && updated && !string.IsNullOrWhiteSpace(mob.WorldName))
+        {
             SKillObserved?.Invoke(mob.MobID, mob.TerritoryID, mob.WorldName);
+            SKillObservedTimed?.Invoke(mob.MobID, mob.TerritoryID, mob.WorldName, mob.Instance, time);
+        }
     }
 
     private bool StaleSReport(uint world, uint mob, uint territory, uint instance, DateTime sighting) =>
@@ -117,6 +121,11 @@ public sealed partial class SonarChatRecorder
 
     // A and S share Sonar's request. Only poll its local tracker while the reply is
     // arriving in batches. No timers, background plugin calls or per-frame scans.
+    internal Func<IReadOnlyList<SonarLiveEntry>>? ReadLocalAKills { get; set; }
+    internal Func<IReadOnlyList<SonarLiveEntry>>? ReadLocalSKills { get; set; }
+    private long _nextLocalKillPoll;
+    private const long LocalKillPollIntervalMs = 15_000;
+
     private static readonly int[] RelayDelays = [1000, 3000, 6000, 10000, 15000];
     private void ReadSonar(SonarCapture capture, bool sRank, long now)
     {
@@ -167,6 +176,8 @@ public sealed partial class SonarChatRecorder
         TickNest(now);
         TickNestALiveHistory(now);
         TickNestAKills(now);
+        // Must run before the S-train early return so A-only recordings still poll local Sonar kills.
+        PollLocalSonarKills(now);
         if (!_s.CanRecord || !_config.SRankTrain.HuntTrainCaptureSonar || !_client.IsLoggedIn)
         {
             _captureS = null;
@@ -174,6 +185,71 @@ public sealed partial class SonarChatRecorder
         }
         if (_captureS?.Generation != _s.RecordingGeneration) _captureS = new(_s.RecordingGeneration);
         ReadSonar(_captureS, true, now);
+    }
+
+    // Zero-traffic local Sonar memory check every 15s (never calls RequestRelayData or any HTTP endpoint).
+    // Ensures ongoing recordings still catch A/S kills received by Sonar even if chat output is disabled.
+    private void PollLocalSonarKills(long now)
+    {
+        if (now < _nextLocalKillPoll) return;
+        _nextLocalKillPoll = now + LocalKillPollIntervalMs;
+        if (!_client.IsLoggedIn) return;
+        try
+        {
+            if (_a.CanRecord && _config.SonarSyncAKills && _config.HuntTrainCaptureSonar && _captureA is { NextRead: long.MaxValue } capA && ReadLocalAKills != null)
+            {
+                var currentA = _a.CurrentWorldId;
+                if (currentA != 0)
+                {
+                    var aKills = ReadLocalAKills();
+                    if (aKills.Count > 0)
+                        ApplyLocalAKillsOnly(currentA, capA, aKills);
+                }
+            }
+            if (_s.CanRecord && _config.SonarSyncSKills && _config.SRankTrain.HuntTrainCaptureSonar && ReadLocalSKills != null)
+            {
+                var sKills = ReadLocalSKills();
+                var freshCutoff = DateTime.UtcNow.AddMinutes(-30);
+                for (var i = 0; i < sKills.Count; i++)
+                {
+                    var k = sKills[i];
+                    if (k.KilledUtc is not { } killedUtc) continue;
+                    var wName = CnWorldCatalog.ResolveWorldName(k.WorldId);
+                    if (string.IsNullOrEmpty(wName)) continue;
+                    var synthetic = new HuntHelper.Managers.Hunts.Models.HuntTrainMob(
+                        "", k.MobId, k.TerritoryId, 0, k.Instance, "", default, killedUtc,
+                        dead: true, worldId: k.WorldId, worldName: wName);
+                    if (!_sKills.TryGetValue(SpawnKey(k.WorldId, k.MobId, k.TerritoryId, k.Instance), out var prev) || killedUtc > prev)
+                        RememberSKillCore(synthetic, killedUtc, notify: killedUtc >= freshCutoff);
+                }
+            }
+        }
+        catch
+        {
+            // Strictly best-effort local memory poll.
+        }
+    }
+
+    private void ApplyLocalAKillsOnly(uint currentWorld, SonarCapture capture, IReadOnlyList<SonarLiveEntry> entries)
+    {
+        if (ResolveMap == null || entries.Count == 0) return;
+        var kills = new Dictionary<HuntHelper.Managers.Hunts.Models.HuntTrainMob, DateTime>();
+        var now = DateTime.UtcNow;
+        foreach (var entry in entries)
+        {
+            if (entry.KilledUtc is not { } killed || killed != entry.SeenUtc || killed <= entry.FoundUtc || killed > now.AddMinutes(2))
+                continue;
+            if (!_a.ManualARecording && entry.WorldId != currentWorld) continue;
+            if (!_a.AllowsRecording(entry.WorldId, entry.MobId, entry.TerritoryId)) continue;
+            var species = _hunts.RelaySpecies.FirstOrDefault(h => h.Rank == "A" && h.NameId == entry.MobId);
+            if (species == null || species.TerritoryId != 0 && species.TerritoryId != entry.TerritoryId) continue;
+            var map = ResolveMap(entry.TerritoryId);
+            if (map.MapId == 0 || species.Version != map.Expansion + 2) continue;
+            if (entry.Instance == 0 && _mapInstances(entry.WorldId, entry.TerritoryId).Any(i => i > 0)) continue;
+            CollectAKill(kills, entry.WorldId, entry.MobId, entry.TerritoryId, map.MapId, entry.Instance, killed);
+        }
+        if (kills.Count > 0)
+            CommitAKills(kills, HuntRecordSource.Sonar);
     }
 
     // Called by the finder only after it has confirmed arrival on this world, before checking map completion.

@@ -297,28 +297,35 @@ internal static partial class SonarEventChecks
         f.Recorder.TickSRecording(1_000);
         if (sonarRequests != 1 || nestRequests != 1) throw new Exception("Expected initial A relay + Nest request");
 
-        // 2 seconds later (still well inside 30s auto cooldown), user clicks S Start Recording -> TriggerManualSync.
+        // 2 seconds later (still inside A's 30s Sonar cooldown and 5m Nest cooldown):
+        // S manual sync refreshes Sonar immediately while reusing the fresh all-world Nest snapshot (no duplicate Nest hit).
         f.Entries.Add(f.Row(2, 101, 0, 2));
         f.S.RecordTrain = true;
         f.Recorder.TriggerManualSync(true, 3_000);
         f.Recorder.TickSRecording(3_001);
-        if (sonarRequests != 2 || nestRequests != 2)
-            throw new Exception($"S manual sync did not bypass shared cooldown: sonar={sonarRequests} nest={nestRequests}");
+        if (sonarRequests != 2 || nestRequests != 1)
+            throw new Exception($"Expected S manual sync to refresh Sonar and reuse fresh Nest snapshot: sonar={sonarRequests} nest={nestRequests}");
         if (!f.Recorder.SStatus.Contains("已请求同步") || !f.Recorder.CompactSStatus.Contains("Sonar"))
             throw new Exception($"Missing explicit sync status: SStatus={f.Recorder.SStatus} Compact={f.Recorder.CompactSStatus}");
         if (f.S.GetAllTrainRecords().Count != 2)
             throw new Exception($"Expected both Sonar (101) and Nest (102) S rows, got {f.S.GetAllTrainRecords().Count}");
 
-        // Rapid click 1 second later must be throttled by the 5s anti-spam guard.
+        // Rapid click 1 second later must be throttled by both Sonar (5s) and Nest (5m) guards.
         f.Recorder.TriggerManualSync(true, 4_000);
-        if (sonarRequests != 2 || nestRequests != 2)
-            throw new Exception($"5s guard failed: sonar={sonarRequests} nest={nestRequests}");
+        if (sonarRequests != 2 || nestRequests != 1)
+            throw new Exception($"Anti-spam guard failed: sonar={sonarRequests} nest={nestRequests}");
 
-        // Right-click manual refresh after 5 seconds triggers a fresh Sonar + Nest request.
+        // After 5 seconds Sonar refreshes locally, while Nest stays blocked by its 5-minute manual cooldown.
         f.Recorder.TriggerManualSync(true, 9_000);
         f.Recorder.TickSRecording(9_001);
-        if (sonarRequests != 3 || nestRequests != 3)
-            throw new Exception($"Manual refresh after 5s guard did not fire: sonar={sonarRequests} nest={nestRequests}");
+        if (sonarRequests != 3 || nestRequests != 1)
+            throw new Exception($"Expected Sonar refresh + Nest 5-min cooldown at +6s, got sonar={sonarRequests} nest={nestRequests}");
+
+        // After 5 minutes from the initial Nest fetch (t=1000), Nest refreshes again.
+        f.Recorder.TriggerManualSync(true, 302_000);
+        f.Recorder.TickSRecording(302_001);
+        if (sonarRequests != 4 || nestRequests != 2)
+            throw new Exception($"Manual refresh after 5-min Nest cooldown did not fire: sonar={sonarRequests} nest={nestRequests}");
     }
 
     private static void SManualSyncRecoversRecentKillsFirst()
@@ -337,6 +344,30 @@ internal static partial class SonarEventChecks
         f.Recorder.TriggerManualSync(true, 10_000);
         if (f.S.GetAllTrainRecords().Count != 0)
             throw new Exception("Manual sync resurrected a recently killed S mob before BeginSRecording ran");
+    }
+
+    private static void AOnlyLocalSonarKillPollAndFreshNotifyGuard()
+    {
+        using var f = new LiveFixture();
+        // Record only A-rank (S is OFF) to ensure PollLocalSonarKills still runs before the S early return.
+        f.Recorder.ReadLocalAKills = () => f.Entries.Where(e => e.KilledUtc.HasValue).ToList();
+        f.Entries.Add(f.Row(1, 101, 0, 10));
+        f.BeginManualA(7, 101);
+        f.Recorder.TickSRecording(1_000);
+        // Drain RelayDelays so captureA.NextRead becomes long.MaxValue.
+        for (long t = 2_000; t <= 80_000; t += 16_000)
+            f.Recorder.TickSRecording(t);
+        var aliveRow = f.A.GetTrainRecords(101).SingleOrDefault();
+        if (aliveRow == null || aliveRow.Dead)
+            throw new Exception("Expected living A row before local Sonar kill poll");
+
+        // Now Sonar memory reports the A mob killed (with no chat message).
+        var killedAt = DateTime.UtcNow;
+        f.Entries.Clear();
+        f.Entries.Add(new(1, 101, 134, 0, default, killedAt.AddMinutes(-5), killedAt, killedAt));
+        f.Recorder.TickSRecording(110_000);
+        if (!aliveRow.Dead)
+            throw new Exception("A-only recording failed to mark A mob dead via zero-traffic local Sonar memory poll");
     }
 
     private static void SpawnedSSMainEntersSTrainMultiZoneAndKillSync()

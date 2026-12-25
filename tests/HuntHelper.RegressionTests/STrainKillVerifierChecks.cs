@@ -20,7 +20,7 @@ internal static class STrainKillVerifierChecks
         ("S-train kill verifier grays out confirmed three-source kills safely and supports two-step clear", ThreeSourceVerifyAndTwoStepClear),
         ("S-train kill verifier short-circuits across Sonar -> Bear -> Nest with exact remaining worlds and ranks", TieredWaterfallShortCircuit),
         ("S-train kill verifier reconciles previously revived rows, old kills beyond 6h, and sub-10s clock rounding", RevivedAndHistoricalKillsVerify),
-        ("Nest S/SS kill reader caches per (world, rank) for 45s and honors 429 backoff without duplicate requests", NestSKillCacheAndBackoff),
+        ("Nest S/SS kill reader caches per (world, rank) for 120s and honors 429 backoff without duplicate requests", NestSKillCacheAndBackoff),
     ];
 
     private sealed class QuietHost : IChatGui, IGameGui
@@ -389,11 +389,11 @@ internal static class STrainKillVerifierChecks
         if (requests.Count != 1 || first.Count != 1 || first[0].MobId != 8905)
             throw new Exception($"Initial Nest S query unexpected: reqs={requests.Count}, count={first.Count}");
 
-        // 2) 20s later: same (1167, S) hits 45s cache -> 0 new HTTP calls!
+        // 2) 20s later: same (1167, S) hits 120s cache -> 0 new HTTP calls!
         now = now.AddSeconds(20);
         var cached = reader.ReadSKillsAsync([1167u], [], CancellationToken.None).GetAwaiter().GetResult();
         if (requests.Count != 1 || cached.Count != 1 || cached[0].MobId != 8905)
-            throw new Exception($"Expected 0 new HTTP calls during 45s cache window, got reqs={requests.Count}");
+            throw new Exception($"Expected 0 new HTTP calls during 120s cache window, got reqs={requests.Count}");
 
         // 3) 25s total: request S=[1167, 1106] and SS=[1167] -> ONLY 1106 requested for S (1167 reused from cache), and 1167 requested for SS!
         now = now.AddSeconds(5);
@@ -405,8 +405,8 @@ internal static class STrainKillVerifierChecks
         if (!requests[2].Contains("rank=SS") || !requests[2].Contains("worlds=HongYuHai"))
             throw new Exception($"SS request unexpected: {requests[2]}");
 
-        // 4) 50s after initial (expired 45s TTL): server returns 429 -> subsequent call within backoff window makes 0 HTTP requests!
-        now = now.AddSeconds(25);
+        // 4) 305s after initial (expired 300s TTL): server returns 429 -> subsequent call within backoff window makes 0 HTTP requests!
+        now = now.AddSeconds(280);
         return429 = true;
         var threw429 = false;
         try { reader.ReadSKillsAsync([1167u], [], CancellationToken.None).GetAwaiter().GetResult(); }

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -18,23 +20,36 @@ public readonly record struct BearHuntMapFetchResult(
     bool RateLimited);
 
 /// <summary>
-/// Shared in-memory HTTP JSON cache used by Narrow-rift, AFK S-rank and Kirlirger tabs.
-/// Enforces polite low-load access to both Bear Tracker (2 concurrent max, paced delay,
-/// RateLimit-Remaining reserve &gt;= 6, 429/503/network circuit-breaker, 15-minute TTL) and Nest
-/// (3 concurrent max, 15-minute dynamic TTL, 6-hour static zone TTL, 30s manual-refresh cooldown).
-/// Cache entries are evicted early only when a kill is observed locally or via a newer upstream anchor_at.
+/// Shared in-memory (with optional disk persistence for shared timers) HTTP JSON cache used by Point Center
+/// and NestLiveReader. Enforces polite low-load access to both Bear Tracker (1 concurrent max, 1s paced delay,
+/// RateLimit-Remaining reserve &gt;= 6, 429/503/network circuit-breaker, 25-minute TTL) and Nest
+/// (2 concurrent max, 800ms paced delay, 429/5xx/network circuit-breaker, 25-minute dynamic TTL,
+/// 5-minute manual-refresh cooldown).
 /// </summary>
 public sealed class BucketFeedCache : IDisposable
 {
-    public static readonly TimeSpan DefaultTtl = TimeSpan.FromMinutes(15);
-    public static readonly TimeSpan ManualRefreshMinInterval = TimeSpan.FromSeconds(30);
-    public static readonly TimeSpan DefaultBearPacingDelay = TimeSpan.FromMilliseconds(400);
-    private const int MaxConcurrentNestRequests = 3;
-    private const int MaxConcurrentBearRequests = 2;
+    public static readonly string DefaultUserAgent = BuildUserAgent();
+    public static readonly TimeSpan DefaultTtl = TimeSpan.FromMinutes(25);
+    public static readonly TimeSpan ManualRefreshMinInterval = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan DefaultBearPacingDelay = TimeSpan.FromMilliseconds(1000);
+    public static readonly TimeSpan DefaultNestPacingDelay = TimeSpan.FromMilliseconds(800);
+    private const int MaxConcurrentNestRequests = 2;
+    private const int MaxConcurrentBearRequests = 1;
     private const int BearPoliteReserveRemaining = 6; // Keep >=30% of Bear's 20/min budget untouched
     private static readonly TimeSpan NestRequestTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan BearRequestTimeout = TimeSpan.FromSeconds(5);
-    private const int BearNetworkFailurePauseSeconds = 15;
+    private const int BearNetworkFailurePauseSeconds = 30;
+    private const int NestNetworkFailurePauseSeconds = 30;
+    private const int SharedBearColdMaxTokens = 6;
+    private static readonly TimeSpan SharedBearColdRefillInterval = TimeSpan.FromSeconds(15);
+    private const string SharedTimersDiskNeedle = "/api/hunts/timers?tracker=1&all_worlds=1&rank=S";
+
+    private static string BuildUserAgent()
+    {
+        var ver = typeof(BucketFeedCache).Assembly.GetName().Version;
+        var verText = ver != null ? ver.ToString(ver.Build >= 0 ? (ver.Revision >= 0 ? 4 : 3) : 2) : "1.0";
+        return $"RankA-helper/{verText} (+https://github.com/Laficia/RankAS-Helper)";
+    }
 
     private static readonly JsonSerializerOptions BearJsonOptions = new()
     {
@@ -43,41 +58,129 @@ public sealed class BucketFeedCache : IDisposable
 
     private sealed record Entry(byte[] Bytes, DateTimeOffset FetchedAt);
     private sealed record BearFetchOutcome(byte[]? Bytes, bool RateLimited);
+    private sealed record PersistedCache(Dictionary<string, PersistedEntry> Entries);
+    private sealed record PersistedEntry(string Base64Bytes, long FetchedAtUnixMs);
 
     private readonly HttpClient _http;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _ttl;
     private readonly TimeSpan _minManualInterval;
     private readonly TimeSpan _bearPacingDelay;
+    private readonly TimeSpan _nestPacingDelay;
+    private readonly string? _diskCachePath;
     private readonly SemaphoreSlim _nestGate = new(MaxConcurrentNestRequests, MaxConcurrentNestRequests);
     private readonly SemaphoreSlim _bearGate = new(MaxConcurrentBearRequests, MaxConcurrentBearRequests);
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _keyEpochs = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(uint MobId, string WorldName, uint DisplayInst), long> _lastAnchors = new();
+    private readonly ConcurrentDictionary<(uint MobId, string WorldName, uint DisplayInst), long> _localSKills = new();
+    private readonly ConcurrentDictionary<uint, System.Collections.Generic.IReadOnlyList<NestDirectSpotService.ParsedObservation>> _localObsSnapshot = new();
     private readonly ConcurrentDictionary<string, Lazy<Task<byte[]?>>> _inflightGet = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<Task<BearFetchOutcome>>> _inflightBear = new(StringComparer.Ordinal);
     private readonly object _bearRateLock = new();
+    private readonly object _nestRateLock = new();
+    private readonly object _diskLock = new();
     private DateTimeOffset _bearPausedUntil = DateTimeOffset.MinValue;
     private DateTimeOffset _nextBearSlotUtc = DateTimeOffset.MinValue;
+    private double _bearColdTokens = SharedBearColdMaxTokens;
+    private DateTimeOffset _bearColdLastRefillUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _nestPausedUntil = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextNestSlotUtc = DateTimeOffset.MinValue;
     private bool _disposed;
+
+    /// <summary>Optional zero-traffic provider returning local Sonar S/SS kill timestamps (mobId, worldName, instance, killedMs).</summary>
+    public Func<System.Collections.Generic.IReadOnlyList<(uint MobId, string WorldName, uint Instance, long KilledMs)>>? LocalSKillsProvider { get; set; }
+
+    /// <summary>Optional zero-traffic provider returning local Sonar A/B observations for a territory.</summary>
+    public Func<uint, System.Collections.Generic.IReadOnlyList<NestDirectSpotService.ParsedObservation>>? LocalObservationsProvider { get; set; }
+
+    /// <summary>Records a locally observed S-rank kill (e.g. from Sonar chat/tracker) and returns its timestamp for Point Center overrides.</summary>
+    public void RecordLocalSKill(uint mobId, string worldName, uint displayInst, long killedMs)
+    {
+        if (mobId == 0 || string.IsNullOrEmpty(worldName) || killedMs <= 0) return;
+        var key = (mobId, worldName, displayInst);
+        while (true)
+        {
+            if (!_localSKills.TryGetValue(key, out var prev))
+            {
+                if (_localSKills.TryAdd(key, killedMs)) return;
+                continue;
+            }
+            if (killedMs <= prev) return;
+            if (_localSKills.TryUpdate(key, killedMs, prev)) return;
+        }
+    }
+
+    public long GetLatestLocalSKillMs(uint mobId, string worldName, uint displayInst)
+    {
+        // Match exact instance so a kill on line 1 never falsely marks line 2 Cooling on multi-instance maps.
+        return _localSKills.TryGetValue((mobId, worldName, displayInst), out var exact) ? exact : 0;
+    }
+
+    public System.Collections.Generic.IReadOnlyList<NestDirectSpotService.ParsedObservation> ReadLocalObservations(uint territoryId) =>
+        _localObsSnapshot.TryGetValue(territoryId, out var cached) ? cached : [];
+
+    /// <summary>Captures local Sonar A/B observations into a thread-safe snapshot. Must be called on the game thread.</summary>
+    public void RefreshLocalObservationsOnGameThread(System.Collections.Generic.IReadOnlyCollection<uint> territoryIds)
+    {
+        var provider = LocalObservationsProvider;
+        if (provider == null) return;
+        try
+        {
+            foreach (var tid in territoryIds)
+            {
+                var rows = provider(tid);
+                _localObsSnapshot[tid] = rows ?? [];
+            }
+        }
+        catch
+        {
+            // Local Sonar read is strictly best-effort and must never break Point Center.
+        }
+    }
+
+    /// <summary>Captures local Sonar S/SS kills into the thread-safe kill table. Must be called on the game thread.</summary>
+    public void RefreshLocalSKillsFromProvider()
+    {
+        try
+        {
+            var rows = LocalSKillsProvider?.Invoke();
+            if (rows == null) return;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                RecordLocalSKill(r.MobId, r.WorldName, r.Instance, r.KilledMs);
+            }
+        }
+        catch
+        {
+            // Local Sonar read is strictly best-effort and must never break Point Center.
+        }
+    }
 
     public BucketFeedCache(
         HttpMessageHandler? handler = null,
         Func<DateTimeOffset>? utcNow = null,
         TimeSpan? ttl = null,
         TimeSpan? minManualInterval = null,
-        TimeSpan? bearPacingDelay = null)
+        TimeSpan? bearPacingDelay = null,
+        TimeSpan? nestPacingDelay = null,
+        string? diskCachePath = null)
     {
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _ttl = ttl ?? DefaultTtl;
         _minManualInterval = minManualInterval ?? ManualRefreshMinInterval;
         _bearPacingDelay = bearPacingDelay ?? (handler != null ? TimeSpan.Zero : DefaultBearPacingDelay);
+        _nestPacingDelay = nestPacingDelay ?? (handler != null ? TimeSpan.Zero : DefaultNestPacingDelay);
+        _diskCachePath = string.IsNullOrWhiteSpace(diskCachePath) ? null : diskCachePath;
         _http = new HttpClient(handler ?? new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All })
         {
             Timeout = TimeSpan.FromSeconds(15),
             MaxResponseContentBufferSize = 8 * 1024 * 1024,
         };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("RankA-helper/1.0");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd(DefaultUserAgent);
+        if (_diskCachePath != null)
+            LoadDiskCache();
     }
 
     public bool IsBearPaused
@@ -87,6 +190,171 @@ public sealed class BucketFeedCache : IDisposable
             lock (_bearRateLock)
                 return _utcNow() < _bearPausedUntil;
         }
+    }
+
+    /// <summary>
+    /// Shared cross-tab Bear Tracker cold-query token bucket (6 burst max, +1 token every 15s)
+    /// so switching DCs, toggling "include 3h", or clicking all 4 AFK zone cards never multiplies the budget.
+    /// </summary>
+    public bool TryConsumeColdBearToken()
+    {
+        lock (_bearRateLock)
+        {
+            var now = _utcNow();
+            if (now < _bearPausedUntil) return false;
+            if (_bearColdLastRefillUtc == DateTimeOffset.MinValue)
+            {
+                _bearColdLastRefillUtc = now;
+            }
+            else if (now > _bearColdLastRefillUtc)
+            {
+                var elapsed = now - _bearColdLastRefillUtc;
+                var refill = elapsed.TotalSeconds / SharedBearColdRefillInterval.TotalSeconds;
+                if (refill > 0)
+                {
+                    _bearColdTokens = Math.Min(SharedBearColdMaxTokens, _bearColdTokens + refill);
+                    _bearColdLastRefillUtc = now;
+                }
+            }
+            if (_bearColdTokens < 1.0) return false;
+            _bearColdTokens -= 1.0;
+            return true;
+        }
+    }
+
+    public bool IsNestPaused
+    {
+        get
+        {
+            lock (_nestRateLock)
+                return _utcNow() < _nestPausedUntil;
+        }
+    }
+
+    public DateTimeOffset NestPausedUntil
+    {
+        get
+        {
+            lock (_nestRateLock)
+                return _nestPausedUntil;
+        }
+    }
+
+    public void PauseNestFor(int seconds)
+    {
+        var clamped = Math.Clamp(seconds, 5, 600);
+        var until = _utcNow().AddSeconds(clamped);
+        lock (_nestRateLock)
+        {
+            if (until > _nestPausedUntil)
+                _nestPausedUntil = until;
+        }
+    }
+
+    public void PauseNestUntil(DateTimeOffset until)
+    {
+        var now = _utcNow();
+        var maxUntil = now.AddSeconds(600);
+        var clamped = until > maxUntil ? maxUntil : until;
+        if (clamped <= now) return;
+        lock (_nestRateLock)
+        {
+            if (clamped > _nestPausedUntil)
+                _nestPausedUntil = clamped;
+        }
+    }
+
+    /// <summary>
+    /// Shared paced Nest GET returning raw bytes (used by NestLiveReader so snapshot/history/kill
+    /// endpoints share one concurrency gate, pacing interval, and 429/5xx circuit breaker with Point Center).
+    /// When cacheTtl is specified, fresh entries are reused without hitting the network.
+    /// </summary>
+    public async Task<(byte[] Bytes, bool FromCache)> GetNestBytesAsync(
+        string url, TimeSpan? cacheTtl, CancellationToken token)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (cacheTtl is { } ttl && ttl > TimeSpan.Zero && _entries.TryGetValue(url, out var cached))
+        {
+            var age = _utcNow() - cached.FetchedAt;
+            if (age >= TimeSpan.Zero && age < ttl)
+                return (cached.Bytes, true);
+        }
+
+        if (IsNestPaused)
+            throw new InvalidOperationException("雀巢限流或维护中，已跳过雀巢");
+
+        await _nestGate.WaitAsync(token).ConfigureAwait(false);
+        var startEpoch = ReadKeyEpoch(url);
+        try
+        {
+            await WaitNestPacingSlotAsync(token).ConfigureAwait(false);
+            if (IsNestPaused)
+                throw new InvalidOperationException("雀巢限流或维护中，已跳过雀巢");
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Accept.ParseAdd("application/json");
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeoutCts.CancelAfter(NestRequestTimeout);
+            using var resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+
+            if (resp.StatusCode == HttpStatusCode.TooManyRequests || (int)resp.StatusCode >= 500)
+            {
+                PauseNestFor(ReadRetrySeconds(resp, resp.StatusCode == HttpStatusCode.TooManyRequests ? 60 : 30));
+                throw new InvalidOperationException("雀巢限流或维护中，已跳过雀巢");
+            }
+
+            resp.EnsureSuccessStatusCode();
+            var bytes = await resp.Content.ReadAsByteArrayAsync(timeoutCts.Token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (bytes.Length == 0)
+                throw new InvalidDataException("雀巢返回空内容。");
+            if (cacheTtl is { } storeTtl && storeTtl > TimeSpan.Zero && ReadKeyEpoch(url) == startEpoch)
+            {
+                _entries[url] = new Entry(bytes, _utcNow());
+                PersistIfEligible(url);
+            }
+            return (bytes, false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            PauseNestFor(NestNetworkFailurePauseSeconds);
+            throw new TimeoutException("读取雀巢超时。");
+        }
+        catch (HttpRequestException)
+        {
+            PauseNestFor(NestNetworkFailurePauseSeconds);
+            throw;
+        }
+        finally
+        {
+            try { _nestGate.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private async Task WaitNestPacingSlotAsync(CancellationToken token = default)
+    {
+        if (_nestPacingDelay <= TimeSpan.Zero) return;
+        TimeSpan wait = TimeSpan.Zero;
+        lock (_nestRateLock)
+        {
+            var now = _utcNow();
+            if (_nextNestSlotUtc > now)
+            {
+                wait = _nextNestSlotUtc - now;
+                _nextNestSlotUtc = _nextNestSlotUtc + _nestPacingDelay;
+            }
+            else
+            {
+                _nextNestSlotUtc = now + _nestPacingDelay;
+            }
+        }
+        if (wait > TimeSpan.Zero)
+            await Task.Delay(wait, token).ConfigureAwait(false);
     }
 
     /// <summary>Returns remaining seconds before a manual force-refresh is allowed for this cache key (0 if ready).</summary>
@@ -117,6 +385,13 @@ public sealed class BucketFeedCache : IDisposable
     {
         if (TryGetCachedJson(url, forceRefresh, out var hit, ttlOverride))
             return (hit, true);
+
+        if (IsNestPaused)
+        {
+            if (_entries.TryGetValue(url, out var pausedStale))
+                return (TryParse(pausedStale.Bytes), true);
+            return (null, false);
+        }
 
         // Allocate the dictionary slot before invoking the async factory so synchronous completions always remove their own entry.
         var entry = _inflightGet.GetOrAdd(url, u =>
@@ -165,7 +440,7 @@ public sealed class BucketFeedCache : IDisposable
     /// only that world's Bear and matching Nest history/snapshot entries are evicted.
     /// </summary>
     public bool RecordAnchorAndDetectNewKill(
-        uint mobId, uint territoryId, string huntKey, string worldName, string worldLabel, uint displayInst, long anchorMs)
+        uint mobId, uint territoryId, string huntKey, string worldName, string worldLabel, uint displayInst, long anchorMs, bool bearOnly = false)
     {
         if (mobId == 0 || string.IsNullOrEmpty(worldName) || anchorMs <= 0) return false;
         var key = (mobId, worldName, displayInst);
@@ -179,18 +454,19 @@ public sealed class BucketFeedCache : IDisposable
             if (anchorMs <= prev + 60_000L) return false;
             if (_lastAnchors.TryUpdate(key, anchorMs, prev))
             {
-                InvalidateWorldPointCache(territoryId, huntKey, worldName, worldLabel);
+                InvalidateWorldPointCache(territoryId, huntKey, worldName, worldLabel, bearOnly: bearOnly);
                 return true;
             }
         }
     }
 
     /// <summary>
-    /// Evicts cached data for a single S-rank kill observed locally (in-game death / Sonar / S-train).
+    /// Evicts cached Bear point data for a single S-rank kill observed locally (in-game death / Sonar / S-train).
+    /// Never evicts shared Nest /timers or /snapshot caches so kills cannot trigger a client-wide Nest refetch storm.
     /// Returns true if any cached entry was removed.
     /// </summary>
     public bool InvalidateMobDeath(
-        uint mobId, uint territoryId, string huntKey, string worldName, string worldLabel = "", bool invalidateTimers = true)
+        uint mobId, uint territoryId, string huntKey, string worldName, string worldLabel = "", bool invalidateTimers = false)
     {
         var removed = false;
         if (invalidateTimers && mobId != 0)
@@ -202,12 +478,12 @@ public sealed class BucketFeedCache : IDisposable
                     removed |= EvictKey(k);
             }
         }
-        if (InvalidateWorldPointCache(territoryId, huntKey, worldName, worldLabel))
+        if (InvalidateWorldPointCache(territoryId, huntKey, worldName, worldLabel, bearOnly: !invalidateTimers))
             removed = true;
         return removed;
     }
 
-    private bool InvalidateWorldPointCache(uint territoryId, string huntKey, string worldName, string worldLabel)
+    private bool InvalidateWorldPointCache(uint territoryId, string huntKey, string worldName, string worldLabel, bool bearOnly = false)
     {
         var removed = false;
         var bearPrefix = string.IsNullOrEmpty(huntKey) ? null : $"|{huntKey}";
@@ -226,6 +502,8 @@ public sealed class BucketFeedCache : IDisposable
                 }
                 continue;
             }
+
+            if (bearOnly) continue;
 
             if (k.Contains("/api/hunts/snapshot?", StringComparison.OrdinalIgnoreCase))
             {
@@ -349,15 +627,42 @@ public sealed class BucketFeedCache : IDisposable
         {
             await _nestGate.WaitAsync().ConfigureAwait(false);
             acquired = true;
+            if (IsNestPaused) return null;
+            await WaitNestPacingSlotAsync().ConfigureAwait(false);
+            if (IsNestPaused) return null;
+
             using var timeoutCts = new CancellationTokenSource(NestRequestTimeout);
             using var resp = await _http.GetAsync(url, timeoutCts.Token).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                PauseNestFor(ReadRetrySeconds(resp, fallbackSeconds: 60));
+                return null;
+            }
+            if ((int)resp.StatusCode >= 500)
+            {
+                PauseNestFor(ReadRetrySeconds(resp, fallbackSeconds: 30));
+                return null;
+            }
             if (!resp.IsSuccessStatusCode) return null;
             var bytes = await resp.Content.ReadAsByteArrayAsync(timeoutCts.Token).ConfigureAwait(false);
             if (bytes.Length == 0) return null;
             using (JsonDocument.Parse(bytes)) { }
             if (ReadKeyEpoch(url) == startEpoch)
+            {
                 _entries[url] = new Entry(bytes, _utcNow());
+                PersistIfEligible(url);
+            }
             return bytes;
+        }
+        catch (OperationCanceledException) when (!_disposed)
+        {
+            PauseNestFor(NestNetworkFailurePauseSeconds);
+            return null;
+        }
+        catch (HttpRequestException) when (!_disposed)
+        {
+            PauseNestFor(NestNetworkFailurePauseSeconds);
+            return null;
         }
         catch
         {
@@ -370,6 +675,58 @@ public sealed class BucketFeedCache : IDisposable
                 try { _nestGate.Release(); } catch (ObjectDisposedException) { }
             }
             _inflightGet.TryRemove(new System.Collections.Generic.KeyValuePair<string, Lazy<Task<byte[]?>>>(url, owner));
+        }
+    }
+
+    private void LoadDiskCache()
+    {
+        if (_diskCachePath == null || !File.Exists(_diskCachePath)) return;
+        try
+        {
+            var json = File.ReadAllText(_diskCachePath, Encoding.UTF8);
+            var data = JsonSerializer.Deserialize<PersistedCache>(json);
+            if (data?.Entries == null) return;
+            var now = _utcNow();
+            foreach (var (url, item) in data.Entries)
+            {
+                if (!url.Contains(SharedTimersDiskNeedle, StringComparison.OrdinalIgnoreCase)) continue;
+                var fetchedAt = DateTimeOffset.FromUnixTimeMilliseconds(item.FetchedAtUnixMs);
+                var age = now - fetchedAt;
+                if (age < TimeSpan.Zero || age >= _ttl || string.IsNullOrEmpty(item.Base64Bytes)) continue;
+                var bytes = Convert.FromBase64String(item.Base64Bytes);
+                if (bytes.Length == 0) continue;
+                using (JsonDocument.Parse(bytes)) { }
+                _entries[url] = new Entry(bytes, fetchedAt);
+            }
+        }
+        catch
+        {
+            // Ignore unreadable disk cache; normal network fetch will populate it.
+        }
+    }
+
+    private void PersistIfEligible(string url)
+    {
+        if (_diskCachePath == null || !url.Contains(SharedTimersDiskNeedle, StringComparison.OrdinalIgnoreCase)) return;
+        if (!_entries.TryGetValue(url, out var entry)) return;
+        lock (_diskLock)
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(_diskCachePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var payload = new PersistedCache(new Dictionary<string, PersistedEntry>(StringComparer.Ordinal)
+                {
+                    [url] = new PersistedEntry(Convert.ToBase64String(entry.Bytes), entry.FetchedAt.ToUnixTimeMilliseconds()),
+                });
+                var tmp = _diskCachePath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(payload), Encoding.UTF8);
+                File.Move(tmp, _diskCachePath, overwrite: true);
+            }
+            catch
+            {
+                // Disk persistence is best-effort only.
+            }
         }
     }
 

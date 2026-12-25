@@ -82,14 +82,16 @@ internal static partial class SonarEventChecks
         f.BeginManualA(7, 101, 102);
         NestPoll(f, 10);
         if (live != 1 || history != 1) throw new Exception("Quick stop/start repeated an API request");
-        NestPoll(f, 30_001);
-        if (history != 1 || live != 2 || f.A.GetAllTrainRecords().Any(m => m.Dead))
-            throw new Exception("Cached history overwrote manual restore or was refetched");
+        // Ongoing recording does NOT auto-poll Nest live snapshot.
+        NestPoll(f, 95_001);
+        if (history != 1 || live != 1 || f.A.GetAllTrainRecords().Any(m => m.Dead))
+            throw new Exception("Ongoing recording unexpectedly refetched Nest snapshot or history");
+        // 5-min Nest history cooldown holds through 121s; expires after 300s.
         NestPoll(f, 121_000);
         if (history != 1) throw new Exception("History polled during ongoing recording");
         f.BeginManualA(7, 101, 102);
-        NestPoll(f, 122_000);
-        if (history != 2 || f.A.GetAllTrainRecords().Any(m => m.Dead)) throw new Exception("New session did not refresh safely");
+        NestPoll(f, 301_000);
+        if (history != 2 || live != 2 || f.A.GetAllTrainRecords().Any(m => m.Dead)) throw new Exception("New session did not refresh safely");
     }
 
     private static void NestHistoryGuards()
@@ -116,8 +118,8 @@ internal static partial class SonarEventChecks
         if (calls != 1 || stop.Dead) throw new Exception("Old history reply escaped its recording scope");
         f.Recorder.ReadNestKills = (_, _) => { calls++; return Task.FromException<IReadOnlyList<NestLiveEntry>>(new IOException()); };
         f.BeginManualA(7, 101);
-        NestPoll(f, 121_000);
-        NestPoll(f, 260_000);
+        NestPoll(f, 301_000);
+        NestPoll(f, 440_000);
         if (calls != 2 || stop.Dead || !f.Recorder.CombinedAStatus.Contains("核对失败"))
             throw new Exception("Failed history retried or changed a record");
     }

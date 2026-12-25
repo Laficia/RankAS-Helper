@@ -37,6 +37,7 @@ internal sealed partial class NarrowRiftUI
         var token = _kirlCts.Token;
         var dc = _kirlDcFilter;
         var gen = Interlocked.Increment(ref _kirlReqGen);
+        PrepareLocalSonarSnapshot?.Invoke();
         _kirlTask = Task.Run(() => kirlirgerClient.FetchProgressiveAsync(dc, forceRefresh, snap =>
         {
             if (Volatile.Read(ref _kirlReqGen) == gen && !token.IsCancellationRequested)

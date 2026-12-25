@@ -23,13 +23,14 @@ internal readonly record struct BearSKillRecord(
 /// <summary>
 /// Polite read-only batch client for Bear Tracker's /api/lastDeathTimers endpoint.
 /// Queries all S-rank and spawned SS-rank last death times for the requested worlds in a single POST,
-/// with anonymous CSRF session reuse, 45-second per-world cache, 15-second global throttle, and 429/503 backoff.
+/// with anonymous CSRF session reuse, 2-minute per-world cache, 45-second global throttle, and 429/503 backoff.
 /// </summary>
 internal sealed partial class BearSKillClient : IDisposable
 {
     private static readonly Uri Tracker = new("https://tracker.beartoolkit.com/");
-    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(45);
-    private static readonly TimeSpan GlobalCooldown = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(300);
+    private static readonly TimeSpan GlobalCooldown = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan FailureBackoff = TimeSpan.FromSeconds(30);
 
     private static readonly Dictionary<string, (uint MobId, uint TerritoryId)> BearSSMapLookup =
         new(StringComparer.OrdinalIgnoreCase)
@@ -84,7 +85,7 @@ internal sealed partial class BearSKillClient : IDisposable
             Timeout = TimeSpan.FromSeconds(10),
             MaxResponseContentBufferSize = 4 * 1024 * 1024,
         };
-        _client.DefaultRequestHeaders.UserAgent.ParseAdd("RankA-helper");
+        _client.DefaultRequestHeaders.UserAgent.ParseAdd(BucketFeedCache.DefaultUserAgent);
     }
 
     internal async Task<IReadOnlyList<BearSKillRecord>> QueryKillsAsync(
@@ -105,10 +106,23 @@ internal sealed partial class BearSKillClient : IDisposable
             if (expired.Count > 0 && now >= _nextRequest)
             {
                 _nextRequest = now.Add(GlobalCooldown);
-                var fetched = await FetchBatchAsync(expired, mobIdByEnglishName, token).ConfigureAwait(false);
-                var checkedAt = _utcNow();
-                foreach (var world in expired)
-                    _cache[world] = (checkedAt, fetched.Where(r => r.WorldName == world).ToArray());
+                try
+                {
+                    var fetched = await FetchBatchAsync(expired, mobIdByEnglishName, token).ConfigureAwait(false);
+                    var checkedAt = _utcNow();
+                    foreach (var world in expired)
+                        _cache[world] = (checkedAt, fetched.Where(r => r.WorldName == world).ToArray());
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    var until = _utcNow().Add(FailureBackoff);
+                    if (_nextRequest < until) _nextRequest = until;
+                    throw;
+                }
             }
 
             var combined = new List<BearSKillRecord>();

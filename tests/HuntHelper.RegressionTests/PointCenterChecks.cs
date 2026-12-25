@@ -96,9 +96,15 @@ internal static class PointCenterChecks
         """;
         var timers10622 = $$"""
         {
-          "worlds": [
-            { "world": { "id": 1045, "name": "摩杜纳", "label": "MoDuNa", "dc": "猫小胖" }, "instance_count": 1,
-              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchor:O}}", "window_start": "{{anchor.AddHours(84):O}}", "window_end": "{{anchor.AddHours(132):O}}", "state": "window", "percent": 45.6 }] }
+          "type": "timers", "region": "cn", "rank": "S",
+          "results": [
+            {
+              "id": 10622,
+              "worlds": [
+                { "world": { "id": 1045, "name": "摩杜纳", "label": "MoDuNa", "dc": "猫小胖" }, "instance_count": 1,
+                  "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchor:O}}", "window_start": "{{anchor.AddHours(84):O}}", "window_end": "{{anchor.AddHours(132):O}}", "state": "window", "percent": 45.6 }] }
+              ]
+            }
           ]
         }
         """;
@@ -109,21 +115,11 @@ internal static class PointCenterChecks
             if (url.Contains("/public/huntmap"))
                 return MakeJsonResp("""{"spawnPoints":[{"x":13.28,"y":10.44,"state":false},{"x":14.92,"y":36.14,"state":false}]}""", remaining: 18);
             if (url.Contains("/api/hunts/zones/960")) return MakeJsonResp(zone960);
-            if (url.Contains("/api/hunts/mobs/10622/timers")) return MakeJsonResp(timers10622);
+            if (url.Contains("/api/hunts/timers")) return MakeJsonResp(timers10622);
             if (url.Contains("/api/hunts/snapshot")) return MakeJsonResp("""{"results":[]}""");
             if (url.Contains("/api/hunts/history"))
             {
                 nestHistHits++;
-                if (url.Contains("rank=A"))
-                {
-                    return MakeJsonResp($$"""
-                    {"hasMore":false,"results":[
-                      {"worldName":"摩杜纳","territoryId":"960","instance":"","x":"8.21","y":"20.32","lastUpdated":{{killA}},"rank":"A"},
-                      {"worldName":"摩杜纳","territoryId":"960","instance":"","x":"12.20","y":"22.12","lastUpdated":{{killA}},"rank":"A"},
-                      {"worldName":"摩杜纳","territoryId":"960","instance":"","x":"14.85","y":"36.26","lastUpdated":{{killA}},"rank":"A"}
-                    ]}
-                    """);
-                }
                 return MakeJsonResp("""{"hasMore":false,"results":[]}""");
             }
             return MakeJsonResp("{}");
@@ -131,20 +127,26 @@ internal static class PointCenterChecks
 
         using var rift = new NarrowRiftBucketClient(handler, NestDirectSpotService.DefaultNestBaseUrl, () => now);
         var snap = rift.FetchAsync("猫小胖", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
-        Check(nestHistHits >= 1, "Expected Nest history cross-check when Bear returned >= 2 candidate points");
-        Check(snap.OpenStops.Count == 1 && snap.MultiPointWorlds.Count == 0,
-            $"Expected Moduna Narrow-rift to converge to 1 point, got {snap.OpenStops.Count} stops");
-        Check(snap.OpenStops[0].WorldName == "摩杜纳" && MathF.Abs(snap.OpenStops[0].X - 13.28f) < 0.01f && MathF.Abs(snap.OpenStops[0].Y - 10.44f) < 0.01f);
-        Check(snap.SourceSummary == "熊站直连 1/1（雀巢合验 1）", $"Unexpected SourceSummary: {snap.SourceSummary}");
+        // Traffic reduction: valid Bear result must NOT trigger an extra Nest /history cross-check.
+        Check(nestHistHits == 0, $"Expected 0 Nest history hits when Bear returned valid points, got {nestHistHits}");
+        Check(snap.OpenStops.Count == 2 && snap.MultiPointWorlds.Count == 1,
+            $"Expected Moduna Narrow-rift to keep Bear's 2 points without Nest cross-check, got {snap.OpenStops.Count} stops");
+        Check(snap.SourceSummary == "熊站直连 1/1", $"Unexpected SourceSummary: {snap.SourceSummary}");
 
-        // If Nest history fails completely (degrades to full canonical set), Bear's {3,4} stays untouched and no false cross-check count is reported.
+        // Pure helper intersection still works as designed.
+        var combined = NestDirectSpotService.CombineDualSourcePoints(
+            [new(3, 13.28f, 10.44f), new(4, 14.92f, 36.14f)],
+            [new(3, 13.28f, 10.44f)]);
+        Check(combined.Count == 1 && combined[0].Id == 3, "CombineDualSourcePoints intersection check failed");
+
+        // If Nest history fails completely, Bear's {3,4} stays untouched.
         var failNestHandler = new DualSourceStubHandler((req, _) =>
         {
             var url = req.RequestUri!.ToString();
             if (url.Contains("/public/huntmap"))
                 return MakeJsonResp("""{"spawnPoints":[{"x":13.28,"y":10.44,"state":false},{"x":14.92,"y":36.14,"state":false}]}""", remaining: 18);
             if (url.Contains("/api/hunts/zones/960")) return MakeJsonResp(zone960);
-            if (url.Contains("/api/hunts/mobs/10622/timers")) return MakeJsonResp(timers10622);
+            if (url.Contains("/api/hunts/timers")) return MakeJsonResp(timers10622);
             return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
         });
         using var riftFail = new NarrowRiftBucketClient(failNestHandler, NestDirectSpotService.DefaultNestBaseUrl, () => now);
@@ -211,36 +213,40 @@ internal static class PointCenterChecks
 
         var timers13444 = $$"""
         {
-          "worlds": [
-            { "world": { "id": 1180, "name": "太阳海岸", "label": "TaiYangHaiAn2", "dc": "豆豆柴" }, "instance_count": 1,
-              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{forcedAnchor:O}}", "window_start": "{{forcedAnchor.AddHours(84):O}}", "window_end": "{{forcedAnchor.AddHours(132):O}}", "state": "forced", "percent": 100 }] },
-            { "world": { "id": 1192, "name": "水晶塔", "label": "ShuiJingTa2", "dc": "豆豆柴" }, "instance_count": 1,
-              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{openAnchor:O}}", "window_start": "{{openAnchor.AddHours(84):O}}", "window_end": "{{openAnchor.AddHours(132):O}}", "state": "window", "percent": 50 }] },
-            { "world": { "id": 1183, "name": "银泪湖", "label": "YinLeiHu2", "dc": "豆豆柴" }, "instance_count": 1,
-              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{soonAnchor:O}}", "window_start": "{{soonAnchor.AddHours(84):O}}", "window_end": "{{soonAnchor.AddHours(132):O}}", "state": "cooldown", "percent": 0 }] },
-            { "world": { "id": 1181, "name": "伊修加德", "label": "YiXiuJiaDe2", "dc": "豆豆柴" }, "instance_count": 1,
-              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{coolAnchor:O}}", "window_start": "{{coolAnchor.AddHours(84):O}}", "window_end": "{{coolAnchor.AddHours(132):O}}", "state": "cooldown", "percent": 0 }] }
+          "type": "timers", "region": "cn", "rank": "S",
+          "results": [
+            {
+              "id": 13444,
+              "worlds": [
+                { "world": { "id": 1180, "name": "太阳海岸", "label": "TaiYangHaiAn2", "dc": "豆豆柴" }, "instance_count": 1,
+                  "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{forcedAnchor:O}}", "window_start": "{{forcedAnchor.AddHours(84):O}}", "window_end": "{{forcedAnchor.AddHours(132):O}}", "state": "forced", "percent": 100 }] },
+                { "world": { "id": 1192, "name": "水晶塔", "label": "ShuiJingTa2", "dc": "豆豆柴" }, "instance_count": 1,
+                  "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{openAnchor:O}}", "window_start": "{{openAnchor.AddHours(84):O}}", "window_end": "{{openAnchor.AddHours(132):O}}", "state": "window", "percent": 50 }] },
+                { "world": { "id": 1183, "name": "银泪湖", "label": "YinLeiHu2", "dc": "豆豆柴" }, "instance_count": 1,
+                  "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{soonAnchor:O}}", "window_start": "{{soonAnchor.AddHours(84):O}}", "window_end": "{{soonAnchor.AddHours(132):O}}", "state": "cooldown", "percent": 0 }] },
+                { "world": { "id": 1181, "name": "伊修加德", "label": "YiXiuJiaDe2", "dc": "豆豆柴" }, "instance_count": 1,
+                  "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{coolAnchor:O}}", "window_start": "{{coolAnchor.AddHours(84):O}}", "window_end": "{{coolAnchor.AddHours(132):O}}", "state": "cooldown", "percent": 0 }] }
+              ]
+            }
           ]
         }
         """;
-        var emptyTimers = """{ "worlds": [] }""";
 
-        // Scenario 1: Bear covers ALL 3 active worlds (太阳海岸, 水晶塔, 银泪湖) -> ZERO Nest history/snapshot requests!
-        int bearHits = 0, nestHistoryHits = 0, nestSnapshotHits = 0;
+        // Scenario 1: Bear covers ALL 3 active worlds (太阳海岸, 水晶塔, 银泪湖) -> ZERO Nest history/snapshot requests and ONLY 1 shared timers call!
+        int bearHits = 0, nestTimerHits = 0, nestHistoryHits = 0, nestSnapshotHits = 0;
         var allBearHandler = new DualSourceStubHandler((req, body) =>
         {
             var url = req.RequestUri!.ToString();
             if (url.Contains("/public/huntmap"))
             {
                 bearHits++;
-                // Return exact single point #1 (10.04, 20.08) with healthy RateLimit-Remaining: 17
-                return MakeJsonResp("""{"spawnPoints":[{"x":10.03,"y":20.09,"key":"SpawnPoint01","state":false}]}""", remaining: 17);
+                // Return exact single built-in point #1 (5.32, 28.86) with healthy RateLimit-Remaining: 17
+                return MakeJsonResp("""{"spawnPoints":[{"x":5.32,"y":28.86,"key":"SpawnPoint01","state":false}]}""", remaining: 17);
             }
             if (url.Contains("/api/hunts/zones/1188")) return MakeJsonResp(zone1188);
             if (url.Contains("/api/hunts/zones/956")) return MakeJsonResp(zone956);
             if (url.Contains("/api/hunts/zones/816")) return MakeJsonResp(zone816);
-            if (url.Contains("/api/hunts/mobs/13444/timers")) return MakeJsonResp(timers13444);
-            if (url.Contains("/api/hunts/mobs/")) return MakeJsonResp(emptyTimers);
+            if (url.Contains("/api/hunts/timers")) { nestTimerHits++; return MakeJsonResp(timers13444); }
             if (url.Contains("/api/hunts/snapshot")) { nestSnapshotHits++; return MakeJsonResp("""{"results":[]}"""); }
             if (url.Contains("/api/hunts/history")) { nestHistoryHits++; return MakeJsonResp("""{"hasMore":false,"results":[]}"""); }
             return MakeJsonResp("{}");
@@ -249,21 +255,21 @@ internal static class PointCenterChecks
         using var shared1 = new BucketFeedCache(allBearHandler, () => now);
         using var afk1 = new AfkSpotClient(NestDirectSpotService.DefaultNestBaseUrl, shared1, () => now);
         var snap1 = afk1.FetchAsync("豆豆柴", includeSoon: true, forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
-        Check(bearHits == 3 && nestHistoryHits == 0 && nestSnapshotHits == 0,
-            $"Expected 3 Bear hits and 0 Nest history/snapshot hits, got bear={bearHits}, hist={nestHistoryHits}, snap={nestSnapshotHits}");
+        Check(bearHits == 3 && nestTimerHits == 1 && nestHistoryHits == 0 && nestSnapshotHits == 0,
+            $"Expected 3 Bear hits, 1 shared timers hit, 0 Nest history/snapshot hits, got bear={bearHits}, timers={nestTimerHits}, hist={nestHistoryHits}, snap={nestSnapshotHits}");
         Check(snap1.SourceSummary == "熊站直连 3/3");
         var block1 = snap1.Blocks[0];
         Check(block1.ForcedWorldCount == 1 && block1.OpenWorldCount == 1 && block1.SoonWorldCount == 1);
         Check(block1.ActivePoints.Single().Id == 1 && block1.ActivePoints.Single().Worlds.Count == 3);
         Check(block1.CoolingList.Single().WorldName == "伊修加德");
-        // Check cached reuse at +10 min (still within 15-min TTL) and verify 30s manual refresh cooldown
-        now = now.AddMinutes(10);
+        // Check cached reuse at +20 min (still within 25-min TTL) and verify 5-min (300s) manual refresh cooldown
+        now = now.AddMinutes(20);
         var hitsBeforeReuse = bearHits;
         _ = afk1.FetchAsync("豆豆柴", includeSoon: true, forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
-        Check(bearHits == hitsBeforeReuse, $"Expected 15-min cache reuse at +10m, got bear={bearHits} (was {hitsBeforeReuse})");
-        now = now.AddMinutes(-10);
-        Check(afk1.GetRefreshCooldownSeconds() == 30);
-        now = now.AddSeconds(31);
+        Check(bearHits == hitsBeforeReuse, $"Expected 25-min cache reuse at +20m, got bear={bearHits} (was {hitsBeforeReuse})");
+        now = now.AddMinutes(-20);
+        Check(afk1.GetRefreshCooldownSeconds() == 300);
+        now = now.AddSeconds(301);
         Check(afk1.GetRefreshCooldownSeconds() == 0);
 
         // Scenario 2: Bear returns RateLimit-Remaining <= 6 after 1st world -> immediately pauses Bear (circuit-breaker!)
@@ -282,8 +288,7 @@ internal static class PointCenterChecks
             if (url.Contains("/api/hunts/zones/1188")) return MakeJsonResp(zone1188);
             if (url.Contains("/api/hunts/zones/956")) return MakeJsonResp(zone956);
             if (url.Contains("/api/hunts/zones/816")) return MakeJsonResp(zone816);
-            if (url.Contains("/api/hunts/mobs/13444/timers")) return MakeJsonResp(timers13444);
-            if (url.Contains("/api/hunts/mobs/")) return MakeJsonResp(emptyTimers);
+            if (url.Contains("/api/hunts/timers")) return MakeJsonResp(timers13444);
             if (url.Contains("/api/hunts/snapshot")) return MakeJsonResp("""{"results":[]}""");
             if (url.Contains("/api/hunts/history"))
             {
@@ -298,7 +303,7 @@ internal static class PointCenterChecks
         using var afk2 = new AfkSpotClient(NestDirectSpotService.DefaultNestBaseUrl, shared2, () => now2);
         var snap2 = afk2.FetchAsync("豆豆柴", includeSoon: false, forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
         Check(shared2.IsBearPaused);
-        Check(bearHits2 >= 1 && bearHits2 <= 2); // At most 2 concurrent in-flight before breaker trips
+        Check(bearHits2 == 1); // Strictly serialized (1 concurrent) so breaker trips after 1st Bear call
         // Follow-up call while Bear is paused makes ZERO Bear calls and falls back cleanly to Nest!
         var bearBeforeFollowup = bearHits2;
         using var rift2 = new NarrowRiftBucketClient(shared2, NestDirectSpotService.DefaultNestBaseUrl, () => now2);
@@ -414,13 +419,19 @@ internal static class PointCenterChecks
         var zone1187 = """{ "type": "zone", "id": 1187, "spawn_points": [{ "x": 11.50, "y": 9.12, "eligible_ranks": ["S"] }, { "x": 28.82, "y": 9.46, "eligible_ranks": ["S"] }] }""";
         var timers13360 = $$"""
         {
-          "worlds": [
-            { "world": { "id": 1201, "name": "红茶川", "label": "HongChaChuan2", "dc": "豆豆柴" }, "instance_count": 1,
-              "timers": [{ "instance": 0, "anchor": "reboot", "anchor_at": "{{anchorForced:O}}", "window_start": "{{anchorForced.AddHours(50.4):O}}", "window_end": "{{anchorForced.AddHours(79.2):O}}", "state": "forced", "percent": 100 }] },
-            { "world": { "id": 1180, "name": "太阳海岸", "label": "TaiYangHaiAn2", "dc": "豆豆柴" }, "instance_count": 1,
-              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchorOpen:O}}", "window_start": "{{anchorOpen.AddHours(84):O}}", "window_end": "{{anchorOpen.AddHours(132):O}}", "state": "window", "percent": 50 }] },
-            { "world": { "id": 1192, "name": "水晶塔", "label": "ShuiJingTa2", "dc": "豆豆柴" }, "instance_count": 1,
-              "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchorCool:O}}", "window_start": "{{anchorCool.AddHours(84):O}}", "window_end": "{{anchorCool.AddHours(132):O}}", "state": "cooldown", "percent": 0 }] }
+          "type": "timers", "region": "cn", "rank": "S",
+          "results": [
+            {
+              "id": 13360,
+              "worlds": [
+                { "world": { "id": 1201, "name": "红茶川", "label": "HongChaChuan2", "dc": "豆豆柴" }, "instance_count": 1,
+                  "timers": [{ "instance": 0, "anchor": "reboot", "anchor_at": "{{anchorForced:O}}", "window_start": "{{anchorForced.AddHours(50.4):O}}", "window_end": "{{anchorForced.AddHours(79.2):O}}", "state": "forced", "percent": 100 }] },
+                { "world": { "id": 1180, "name": "太阳海岸", "label": "TaiYangHaiAn2", "dc": "豆豆柴" }, "instance_count": 1,
+                  "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchorOpen:O}}", "window_start": "{{anchorOpen.AddHours(84):O}}", "window_end": "{{anchorOpen.AddHours(132):O}}", "state": "window", "percent": 50 }] },
+                { "world": { "id": 1192, "name": "水晶塔", "label": "ShuiJingTa2", "dc": "豆豆柴" }, "instance_count": 1,
+                  "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchorCool:O}}", "window_start": "{{anchorCool.AddHours(84):O}}", "window_end": "{{anchorCool.AddHours(132):O}}", "state": "cooldown", "percent": 0 }] }
+              ]
+            }
           ]
         }
         """;
@@ -435,14 +446,14 @@ internal static class PointCenterChecks
                 return MakeJsonResp("""{"spawnPoints":[{"x":11.50,"y":9.12,"key":"SpawnPoint01","state":false},{"x":28.82,"y":9.46,"key":"SpawnPoint02","state":false}]}""", remaining: 17);
             }
             if (url.Contains("/api/hunts/zones/1187")) return MakeJsonResp(zone1187);
-            if (url.Contains("/api/hunts/mobs/13360/timers")) return MakeJsonResp(timers13360);
+            if (url.Contains("/api/hunts/timers")) return MakeJsonResp(timers13360);
             return MakeJsonResp("""{"hasMore":false,"results":[]}""");
         });
 
         using var kirl = new KirlirgerClient(handler, NestDirectSpotService.DefaultNestBaseUrl, () => refTime);
         var snap = kirl.FetchAsync("豆豆柴", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
         Check(snap.TotalForced == 1 && snap.TotalOpenOrForced == 2);
-        Check(snap.AllValidPoints.Count == 2 && snap.ActivePoints.Count == 2);
+        Check(snap.AllValidPoints.Count == 7 && snap.ActivePoints.Count == 2);
         var dog = snap.DataCenters.Single();
         var tea = dog.Worlds.Single(w => w.WorldName == "红茶川");
         Check(tea.MaintenanceCycle && tea.Stage == KirlirgerWorldStage.Forced && tea.WindowPercent == 100);
@@ -625,8 +636,23 @@ internal static class PointCenterChecks
             if (url.Contains("/api/hunts/zones/956")) return zone956;
             if (url.Contains("/api/hunts/zones/816")) return zone816;
             if (url.Contains("/api/hunts/zones/1187")) return zone1187;
-            if (url.Contains("/api/hunts/mobs/10622/timers")) return MakeTimersJson(multiCrystal: true);
-            if (url.Contains("/api/hunts/mobs/") && url.Contains("/timers")) return MakeTimersJson(multiCrystal: false);
+            if (url.Contains("/api/hunts/timers"))
+            {
+                var multi = MakeTimersJson(multiCrystal: true);
+                var single = MakeTimersJson(multiCrystal: false);
+                return $$"""
+                {
+                  "type": "timers", "region": "cn", "rank": "S",
+                  "results": [
+                    { "id": 10622, "worlds": {{JsonDocument.Parse(multi).RootElement.GetProperty("worlds").GetRawText()}} },
+                    { "id": 13444, "worlds": {{JsonDocument.Parse(single).RootElement.GetProperty("worlds").GetRawText()}} },
+                    { "id": 10617, "worlds": {{JsonDocument.Parse(single).RootElement.GetProperty("worlds").GetRawText()}} },
+                    { "id": 8653, "worlds": {{JsonDocument.Parse(single).RootElement.GetProperty("worlds").GetRawText()}} },
+                    { "id": 13360, "worlds": {{JsonDocument.Parse(single).RootElement.GetProperty("worlds").GetRawText()}} }
+                  ]
+                }
+                """;
+            }
             if (url.Contains("/api/hunts/snapshot")) return liveSnap;
             if (url.Contains("territory=960") && url.Contains("rank=B")) return hist960B;
             if (url.Contains("territory=960") && url.Contains("rank=A")) return hist960A;
@@ -635,11 +661,11 @@ internal static class PointCenterChecks
 
         using var shared = new BucketFeedCache(handler, () => now);
         // Disable Bear URL here so this test explicitly exercises pure Nest golden-rule local exclusion
-        using var rift = new NarrowRiftBucketClient(shared, NestDirectSpotService.DefaultNestBaseUrl, () => now, bearHuntMapUrl: "");
-        using var afk = new AfkSpotClient(NestDirectSpotService.DefaultNestBaseUrl, shared, () => now, bearHuntMapUrl: "");
-        using var kirl = new KirlirgerClient(NestDirectSpotService.DefaultNestBaseUrl, shared, () => now, bearHuntMapUrl: "");
+        using var rift = new NarrowRiftBucketClient(shared, NestDirectSpotService.DefaultNestBaseUrl, () => now, bearHuntMapUrl: "", useBuiltInZonePoints: false);
+        using var afk = new AfkSpotClient(NestDirectSpotService.DefaultNestBaseUrl, shared, () => now, bearHuntMapUrl: "", useBuiltInZonePoints: false);
+        using var kirl = new KirlirgerClient(NestDirectSpotService.DefaultNestBaseUrl, shared, () => now, bearHuntMapUrl: "", useBuiltInZonePoints: false);
 
-        // 1. First Rift load hits Nest directly and locks 银泪湖 to #3 (17.61, 30.31) via golden rule + ignoring live S
+        // 1. First Rift load hits Nest directly and locks 银泪湖 to built-in #6 (17.61, 30.31) via golden rule + ignoring live S
         var r1 = rift.FetchAsync("豆豆柴", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
         Check(!r1.FromCache && r1.AllValidPoints.Count == 3);
         Check(r1.TotalForced == 1 && r1.TotalOpen == 2);
@@ -650,7 +676,7 @@ internal static class PointCenterChecks
         Check(r1.OpenStops.Count(s => s.WorldName == "水晶塔" && s.Instance == 2) == 2);
         Check(r1.CoolingWorlds.Single().WorldName == "太阳海岸");
 
-        // 2. Reopening Rift within 5 minutes causes ZERO additional HTTP hits (shared 5m cache + 6h zone cache)
+        // 2. Reopening Rift within 5 minutes causes ZERO additional HTTP hits (shared 25m cache + built-in static zones)
         var hitsAfterRift = hits;
         now = now.AddMinutes(2);
         var r2 = rift.FetchAsync("豆豆柴", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
@@ -700,9 +726,6 @@ internal static class PointCenterChecks
         var useNewAnchorB = false;
 
         var zone960 = """{ "type": "zone", "id": 960, "spawn_points": [{ "x": 13.28, "y": 10.44, "eligible_ranks": ["S"] }, { "x": 14.92, "y": 36.14, "eligible_ranks": ["S"] }] }""";
-        var zone1188 = """{ "type": "zone", "id": 1188, "spawn_points": [{ "x": 10.04, "y": 20.08, "eligible_ranks": ["S"] }] }""";
-        var zone956 = """{ "type": "zone", "id": 956, "spawn_points": [{ "x": 16.54, "y": 16.79, "eligible_ranks": ["S"] }] }""";
-        var zone816 = """{ "type": "zone", "id": 816, "spawn_points": [{ "x": 25.00, "y": 18.00, "eligible_ranks": ["S"] }] }""";
 
         string RiftTimers() => $$"""
         {
@@ -724,7 +747,58 @@ internal static class PointCenterChecks
         }
         """;
 
+        string AllTimers() => $$"""
+        {
+          "type": "timers", "region": "cn", "rank": "S",
+          "results": [
+            { "id": 10622, "worlds": {{JsonDocument.Parse(RiftTimers()).RootElement.GetProperty("worlds").GetRawText()}} },
+            { "id": 13444, "worlds": {{JsonDocument.Parse(afkTimers).RootElement.GetProperty("worlds").GetRawText()}} },
+            { "id": 10617, "worlds": {{JsonDocument.Parse(afkTimers).RootElement.GetProperty("worlds").GetRawText()}} },
+            { "id": 8653, "worlds": {{JsonDocument.Parse(afkTimers).RootElement.GetProperty("worlds").GetRawText()}} },
+            { "id": 13360, "worlds": {{JsonDocument.Parse(afkTimers).RootElement.GetProperty("worlds").GetRawText()}} }
+          ]
+        }
+        """;
+
         var bearCalls = new List<(string Hunt, string World)>();
+        var nestTimerCalls = 0;
+        var nestZoneCalls = 0;
+        var nest429Hits = 0;
+        var nest429Handler = new DualSourceStubHandler((req, _) =>
+        {
+            nest429Hits++;
+            var r = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            r.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(60));
+            return r;
+        });
+        using (var nCache = new BucketFeedCache(nest429Handler, () => now))
+        {
+            var r1 = nCache.GetJsonOptionalAsync("https://nest.garlandtools.cn/api/hunts/timers?tracker=1&all_worlds=1&rank=S", false, CancellationToken.None).GetAwaiter().GetResult();
+            var r2 = nCache.GetJsonOptionalAsync("https://nest.garlandtools.cn/api/hunts/timers?tracker=1&all_worlds=1&rank=S", false, CancellationToken.None).GetAwaiter().GetResult();
+            Check(r1.Doc == null && r2.Doc == null && nest429Hits == 1 && nCache.IsNestPaused,
+                $"Expected Nest 429 breaker after 1 hit, got hits={nest429Hits}, paused={nCache.IsNestPaused}");
+        }
+        // Disk cache persistence test: new instance within 25 min loads shared timers with 0 HTTP hits.
+        var tempCachePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"hht-cache-{Guid.NewGuid():N}.json");
+        try
+        {
+            var diskHits = 0;
+            var diskHandler = new DualSourceStubHandler((_, _) => { diskHits++; return MakeJsonResp(AllTimers()); });
+            using (var writer = new BucketFeedCache(diskHandler, () => now, diskCachePath: tempCachePath))
+            {
+                var (d1, c1) = writer.GetJsonOptionalAsync("https://nest.garlandtools.cn/api/hunts/timers?tracker=1&all_worlds=1&rank=S", false, CancellationToken.None).GetAwaiter().GetResult();
+                using (d1) Check(d1 != null && !c1 && diskHits == 1, "Expected initial timers fetch to populate disk cache");
+            }
+            using (var readerCache = new BucketFeedCache(diskHandler, () => now.AddMinutes(10), diskCachePath: tempCachePath))
+            {
+                var (d2, c2) = readerCache.GetJsonOptionalAsync("https://nest.garlandtools.cn/api/hunts/timers?tracker=1&all_worlds=1&rank=S", false, CancellationToken.None).GetAwaiter().GetResult();
+                using (d2) Check(d2 != null && c2 && diskHits == 1, $"Expected disk cache reuse within 25 min, got hits={diskHits}");
+            }
+        }
+        finally
+        {
+            try { if (System.IO.File.Exists(tempCachePath)) System.IO.File.Delete(tempCachePath); } catch { }
+        }
         var handler = new DualSourceStubHandler((req, body) =>
         {
             var url = req.RequestUri!.ToString();
@@ -736,15 +810,11 @@ internal static class PointCenterChecks
                 bearCalls.Add((hName, wName));
                 var respBody = hName == "Narrow-rift"
                     ? """{"spawnPoints":[{"x":13.28,"y":10.44,"state":false}]}"""
-                    : """{"spawnPoints":[{"x":10.04,"y":20.08,"state":false}]}""";
+                    : """{"spawnPoints":[{"x":15.83,"y":23.67,"state":false}]}""";
                 return MakeJsonResp(respBody, remaining: 18);
             }
-            if (url.Contains("/api/hunts/zones/960")) return MakeJsonResp(zone960);
-            if (url.Contains("/api/hunts/zones/1188")) return MakeJsonResp(zone1188);
-            if (url.Contains("/api/hunts/zones/956")) return MakeJsonResp(zone956);
-            if (url.Contains("/api/hunts/zones/816")) return MakeJsonResp(zone816);
-            if (url.Contains("/api/hunts/mobs/10622/timers")) return MakeJsonResp(RiftTimers());
-            if (url.Contains("/api/hunts/mobs/")) return MakeJsonResp(afkTimers);
+            if (url.Contains("/api/hunts/zones/")) { nestZoneCalls++; return MakeJsonResp(zone960); }
+            if (url.Contains("/api/hunts/timers")) { nestTimerCalls++; return MakeJsonResp(AllTimers()); }
             return MakeJsonResp("""{"hasMore":false,"results":[]}""");
         });
 
@@ -767,19 +837,19 @@ internal static class PointCenterChecks
         Check(bearCalls.Count == beforeReuse && reused.OpenStops.Count == 2,
             $"Expected zero Bear calls within 15-min TTL, got {bearCalls.Count - beforeReuse}");
 
-        // 3. Local kill invalidates ONLY the killed world (水晶塔), leaving 银泪湖 cached.
+        // 3. Local kill invalidates ONLY the killed world's Bear cache (水晶塔), leaving 银泪湖 and shared Nest timers cached!
         bearCalls.Clear();
         var evicted = shared.InvalidateMobDeath(NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.TerritoryId,
-            NarrowRiftBucketClient.HuntKey, "水晶塔", "ShuiJingTa2", invalidateTimers: true);
-        Check(evicted, "Expected local kill to evict 水晶塔 cache");
+            NarrowRiftBucketClient.HuntKey, "水晶塔", "ShuiJingTa2", invalidateTimers: false);
+        Check(evicted, "Expected local kill to evict 水晶塔 Bear cache");
         _ = rift.FetchProgressiveAsync("豆豆柴", forceRefresh: false, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
-        Check(bearCalls.Count == 1 && bearCalls[0].World == "水晶塔",
-            $"Expected only 水晶塔 re-queried after local kill, got [{string.Join(",", bearCalls.Select(x => x.World))}]");
+        Check(bearCalls.Count == 1 && bearCalls[0].World == "水晶塔" && nestTimerCalls == 1,
+            $"Expected only 水晶塔 re-queried and shared timers kept at 1, got bear=[{string.Join(",", bearCalls.Select(x => x.World))}] timers={nestTimerCalls}");
 
-        // 4. Newer upstream anchor_at for 银泪湖 invalidates ONLY 银泪湖 (forceRefresh bypasses timers TTL).
+        // 4. Newer upstream anchor_at for 银泪湖 invalidates ONLY 银泪湖 (forceRefresh after 5-min manual cooldown).
         bearCalls.Clear();
         useNewAnchorB = true;
-        now = now.AddSeconds(35);
+        now = now.AddMinutes(6);
         _ = rift.FetchProgressiveAsync("豆豆柴", forceRefresh: true, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
         Check(bearCalls.Any(x => x.World == "银泪湖"), "Expected 银泪湖 re-queried on newer anchor_at");
 
@@ -796,8 +866,8 @@ internal static class PointCenterChecks
         var afkProg = new List<AfkSpotSnapshot>();
         var afkFinal = afk.FetchProgressiveAsync("豆豆柴", includeSoon: false, forceRefresh: false, "Ihnuxokiy",
             s => afkProg.Add(s), CancellationToken.None).GetAwaiter().GetResult();
-        Check(afkProg.Count >= 1 && bearCalls.Count == 1 && bearCalls[0].Hunt == "Ihnuxokiy",
-            $"Expected only active AFK hunt Ihnuxokiy queried, got [{string.Join(",", bearCalls.Select(x => x.Hunt))}]");
+        Check(afkProg.Count >= 1 && bearCalls.Count == 1 && bearCalls[0].Hunt == "Ihnuxokiy" && nestTimerCalls == 2,
+            $"Expected only active AFK hunt Ihnuxokiy queried reusing shared timers, got bear=[{string.Join(",", bearCalls.Select(x => x.Hunt))}] timers={nestTimerCalls}");
         Check(afkFinal.Blocks.All(b => b.ForcedWorldCount == 1),
             "Expected all 3 AFK cards to report timer counts even while only active hunt fetches green points");
 
@@ -811,6 +881,19 @@ internal static class PointCenterChecks
         using var netCache = new BucketFeedCache(netFailHandler, () => now);
         var nf1 = netCache.PostBearHuntMapAsync(NestDirectSpotService.DefaultBearHuntMapUrl, "Aglaope", "银泪湖", false, CancellationToken.None).GetAwaiter().GetResult();
         var nf2 = netCache.PostBearHuntMapAsync(NestDirectSpotService.DefaultBearHuntMapUrl, "Aglaope", "水晶塔", false, CancellationToken.None).GetAwaiter().GetResult();
+        Check(nestZoneCalls == 0, $"Expected 0 HTTP zone calls with built-in spawn points, got {nestZoneCalls}");
+        // 7. Zero-traffic local Sonar S-rank kill immediately transitions a cached world to Cooling without re-querying timers.
+        var timersBeforeLocalKill = nestTimerCalls;
+        shared.RecordLocalSKill(NarrowRiftBucketClient.MobId, "水晶塔", 0u, now.AddMinutes(-1).ToUnixTimeMilliseconds());
+        var afterLocalKill = rift.FetchProgressiveAsync("豆豆柴", forceRefresh: false, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        Check(nestTimerCalls == timersBeforeLocalKill && afterLocalKill.CoolingWorlds.Any(w => w.WorldName == "水晶塔"),
+            $"Expected local Sonar S kill to mark 水晶塔 Cooling with 0 timer requests, got timers={nestTimerCalls} (was {timersBeforeLocalKill})");
+        // Verify exact instance isolation: a line-0 or line-1 local kill must NOT falsely cool line 2.
+        shared.RecordLocalSKill(NarrowRiftBucketClient.MobId, "多线测试服", 0u, now.AddMinutes(-1).ToUnixTimeMilliseconds());
+        shared.RecordLocalSKill(NarrowRiftBucketClient.MobId, "多线测试服", 1u, now.AddMinutes(-1).ToUnixTimeMilliseconds());
+        Check(shared.GetLatestLocalSKillMs(NarrowRiftBucketClient.MobId, "多线测试服", 1u) > 0 &&
+              shared.GetLatestLocalSKillMs(NarrowRiftBucketClient.MobId, "多线测试服", 2u) == 0,
+            "Local S kill on line 0/1 must never leak onto line 2");
         Check(nf1.Doc == null && nf2.Doc == null && nf2.RateLimited && netHits == 1 && netCache.IsBearPaused,
             $"Expected Bear network failure circuit-breaker after 1 hit, got hits={netHits}, paused={netCache.IsBearPaused}");
     }

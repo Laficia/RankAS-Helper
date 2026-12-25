@@ -81,6 +81,79 @@ internal sealed class SonarLiveReader(ICommandManager commands)
         }
     }
 
+    internal bool TryReadABObservations(
+        uint territoryId,
+        Func<uint, string?> resolveWorldName,
+        Func<uint, float> resolveMapScale,
+        out List<NestDirectSpotService.ParsedObservation> observations)
+    {
+        observations = [];
+        try
+        {
+            if (HuntStates(Client(out var host, out _)) is not { } states || host == null) return false;
+            var mapScale = resolveMapScale(territoryId);
+            if (!float.IsFinite(mapScale) || mapScale <= 0) return false;
+            var maxCoord = MapHelpers.MapScaleToMaxCoord((ushort)mapScale) + 1f;
+            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            foreach (var state in states)
+            {
+                if (state == null) continue;
+                var relay = ReadDeclaredRelay(state);
+                var info = Read(relay, "Info");
+                var infoRank = Read(info, "Rank")?.ToString();
+                if (infoRank is not ("A" or "B")) continue;
+                if (Read(relay, "ZoneId") is not uint zone || zone != territoryId) continue;
+                if (Read(relay, "WorldId") is not uint worldId || worldId == 0) continue;
+                if (Read(relay, "Release")?.ToString() == "Hold") continue;
+                var worldName = resolveWorldName(worldId);
+                if (string.IsNullOrWhiteSpace(worldName)) continue;
+                if (Read(relay, "InstanceId") is not uint inst || inst > 9) inst = 0;
+                if (Read(state, "LastSeen") is not double seen || !double.IsFinite(seen) || seen <= 0 || seen > nowMs + 60_000)
+                    continue;
+                var coords = Read(relay, "Coords");
+                if (Read(coords, "X") is not float x || Read(coords, "Z") is not float z ||
+                    !float.IsFinite(x) || !float.IsFinite(z) || (x == 0 && z == 0))
+                    continue;
+                var mapPos = MapHelpers.ConvertToMapCoordinate(new Vector3(x, 0f, z), mapScale);
+                if (!float.IsFinite(mapPos.X) || !float.IsFinite(mapPos.Y) ||
+                    mapPos.X < 1f || mapPos.X > maxCoord || mapPos.Y < 1f || mapPos.Y > maxCoord)
+                    continue;
+                observations.Add(new(worldName, territoryId, inst, mapPos.X, mapPos.Y, (long)seen, infoRank));
+            }
+            return true;
+        }
+        catch
+        {
+            observations.Clear();
+            return false;
+        }
+    }
+
+    internal bool TryReadAKills(out List<SonarLiveEntry> kills, out string error)
+    {
+        kills = [];
+        try
+        {
+            if (HuntStates(Client(out var host, out error)) is not { } states || host == null) return false;
+            error = "";
+            var plugin = host.GetType().GetProperty("Plugin", Public | BindingFlags.NonPublic)?.GetValue(host);
+            var timer = Read(Read(plugin, "Configuration"), "DisplayHuntUpdateTimer");
+            var lifetimeMs = 1000d * (timer is int seconds ? Math.Clamp(seconds, 60, 604800) : 3600);
+            foreach (var state in states)
+            {
+                if (state != null && TryCopy(state, "A", lifetimeMs, out var entry) && entry.KilledUtc.HasValue)
+                    kills.Add(entry);
+            }
+            return true;
+        }
+        catch (Exception)
+        {
+            kills.Clear();
+            error = "Sonar A 怪击杀列表暂时不可用";
+            return false;
+        }
+    }
+
     internal bool TryReadSKills(out List<SonarLiveEntry> kills, out string error)
     {
         kills = [];

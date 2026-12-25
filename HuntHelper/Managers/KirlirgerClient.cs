@@ -92,12 +92,13 @@ public sealed class KirlirgerClient : IDisposable
         string baseUrl = AfkSpotClient.DefaultBaseUrl,
         BucketFeedCache? sharedCache = null,
         Func<DateTimeOffset>? utcNow = null,
-        string bearHuntMapUrl = NestDirectSpotService.DefaultBearHuntMapUrl)
+        string bearHuntMapUrl = NestDirectSpotService.DefaultBearHuntMapUrl,
+        bool useBuiltInZonePoints = true)
     {
         var clock = utcNow ?? (() => DateTimeOffset.UtcNow);
         _ownsCache = sharedCache == null;
         _cache = sharedCache ?? new BucketFeedCache(utcNow: clock);
-        _direct = new NestDirectSpotService(_cache, baseUrl, clock, bearHuntMapUrl);
+        _direct = new NestDirectSpotService(_cache, baseUrl, clock, bearHuntMapUrl, useBuiltInZonePoints);
     }
 
     public KirlirgerClient(

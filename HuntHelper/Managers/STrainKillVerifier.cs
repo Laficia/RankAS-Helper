@@ -33,7 +33,7 @@ internal sealed record SKillVerifyOutcome(
 /// </summary>
 internal sealed class STrainKillVerifier : IDisposable
 {
-    private const long VerifyCooldownMs = 15_000;
+    private const long VerifyCooldownMs = 120_000;
     private static readonly TimeSpan KillClockTolerance = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan MaxClockSkew = TimeSpan.FromSeconds(30);
 

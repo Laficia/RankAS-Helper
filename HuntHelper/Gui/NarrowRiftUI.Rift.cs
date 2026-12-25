@@ -56,6 +56,7 @@ internal sealed partial class NarrowRiftUI
         var token = _riftCts.Token;
         var dc = group;
         var gen = Interlocked.Increment(ref _riftReqGen);
+        PrepareLocalSonarSnapshot?.Invoke();
         _riftTask = Task.Run(() => riftBucket.FetchProgressiveAsync(dc, forceRefresh, snap =>
         {
             if (Volatile.Read(ref _riftReqGen) == gen && !token.IsCancellationRequested)
@@ -212,7 +213,7 @@ internal sealed partial class NarrowRiftUI
         var mapBtnW = ImGui.CalcTextSize(mapLbl).X + pad2 + 4f * scale;
         var dcComboW = 86f * scale;
         var cooldown = loading ? 0 : riftBucket.GetRefreshCooldownSeconds();
-        var refLbl = loading ? "刷新中…" : cooldown > 0 ? $"刷新 ({cooldown}s)" : "刷新";
+        var refLbl = loading ? "刷新中…" : cooldown > 0 ? $"刷新 ({FormatCooldownShort(cooldown)})" : "刷新";
         var refBtnW = ImGui.CalcTextSize(refLbl).X + pad2 + 4f * scale;
         var stamp = snap != null ? $"{snap.FetchedAt.ToLocalTime():HH:mm}" : "";
         var stampW = stamp.Length > 0 ? ImGui.CalcTextSize(stamp).X + 6f * scale : 0f;
@@ -244,8 +245,8 @@ internal sealed partial class NarrowRiftUI
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(cooldown > 0
-                ? $"刚刚已同步，{cooldown} 秒后可再次手动刷新（15 分钟内复用缓存，抓到死亡才自动清除）"
-                : "先秒出计时列表，再于后台温和补齐绿点；三模块共享 15 分钟缓存，抓到死亡才清除");
+                ? $"刚刚已同步，{FormatCooldownLong(cooldown)}后可再次手动刷新（25 分钟内复用缓存，抓到死亡才自动清除）"
+                : "先秒出计时列表，再于后台温和补齐绿点；三模块共享 25 分钟缓存，抓到死亡才清除");
 
         if (stamp.Length > 0)
         {
@@ -280,7 +281,7 @@ internal sealed partial class NarrowRiftUI
             ImGui.PushStyleColor(ImGuiCol.Border, CardBorderColor);
             if (ImGui.BeginChild("##RiftLoadingBox", new Vector2(-1, bodyHeight), true))
             {
-                var msg = loading ? "正在拉取狭缝计时列表（15 分钟缓存 · 抓到死亡才清除）…" : "点击右上角「刷新」加载狭缝点位";
+                var msg = loading ? "正在拉取狭缝计时列表（25 分钟缓存 · 抓到死亡才清除）…" : "点击右上角「刷新」加载狭缝点位";
                 var a = ImGui.GetContentRegionAvail();
                 ImGui.SetCursorPos(new Vector2(MathF.Max(12f, (a.X - ImGui.CalcTextSize(msg).X) * 0.5f), a.Y * 0.44f));
                 ImGui.TextUnformatted(msg);
@@ -308,6 +309,12 @@ internal sealed partial class NarrowRiftUI
             ImGui.PopTextWrapPos();
         }
     }
+
+    private static string FormatCooldownShort(int seconds) =>
+        seconds >= 60 ? $"{seconds / 60}:{seconds % 60:00}" : $"{seconds}s";
+
+    private static string FormatCooldownLong(int seconds) =>
+        seconds >= 60 ? $"{seconds / 60} 分 {seconds % 60:00} 秒" : $"{seconds} 秒";
 
     private static void DrawRiftStatusBanner(NarrowRiftBucketSnapshot? snap, bool loading, float scale)
     {
@@ -343,7 +350,7 @@ internal sealed partial class NarrowRiftUI
         var mainCol = IsLightTheme ? new Vector4(0.14f, 0.14f, 0.16f, 1f) : Vector4.One;
         draw.AddText(new Vector2(x, cy), ImGui.GetColorU32(mainCol), mainText);
 
-        const string cacheHint = "15分钟缓存 · 死亡自动失效";
+        const string cacheHint = "25分钟缓存 · 死亡自动失效";
         var hintW = ImGui.CalcTextSize(cacheHint).X;
         if (pos.X + availW - hintW - 12f * scale > x + ImGui.CalcTextSize(mainText).X + 14f * scale)
         {

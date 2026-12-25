@@ -77,8 +77,15 @@ internal static partial class SonarEventChecks
             throw new Exception("Stale Nest result replaced Sonar or superseded a kill");
         f.S.TrainRemove(nest);
         sonar.Dead = true;
-        f.Recorder.TickSRecording(30000);
-        f.Recorder.TickSRecording(30001);
+        // Ongoing recording does NOT auto-poll Nest; manual sync within 5-min CD stays blocked, after 5 min fires the second read.
+        f.Recorder.TickSRecording(180_000);
+        if (polls != 1) throw new Exception("Ongoing recording unexpectedly auto-polled Nest");
+        f.Recorder.TriggerManualSync(true, 180_100);
+        f.Recorder.TickSRecording(180_101);
+        if (polls != 1) throw new Exception("Manual sync within 5-minute Nest cooldown unexpectedly fired");
+        f.Recorder.TriggerManualSync(true, 300_100);
+        f.Recorder.TickSRecording(300_101);
+        f.Recorder.TickSRecording(300_102);
         if (polls != 2 || f.S.GetTrainRecords(101).Single().Instance != 2 || !f.S.GetTrainRecords(102).Single().Dead)
             throw new Exception("Second Nest read reinserted an old spawn or missed a new line");
     }
@@ -143,8 +150,15 @@ internal static partial class SonarEventChecks
             throw new Exception("Result arrived after stop");
         f.Recorder.ReadNest = _ => Task.FromResult<IReadOnlyList<NestLiveEntry>>([NestSample()]);
         f.S.RecordTrain = true;
+        // Rapid stop/start inside the 90s reconnect cooldown must not hammer Nest again.
         f.Recorder.TickSRecording(3);
-        f.Recorder.TickSRecording(4);
-        if (f.S.GetAllTrainRecords().Count != 1) throw new Exception("New S session must refresh immediately");
+        if (f.S.GetAllTrainRecords().Count != 0) throw new Exception("Rapid stop/start bypassed reconnect cooldown");
+        // After cooldown expires (or via manual sync), reopening refreshes cleanly.
+        f.S.RecordTrain = false;
+        f.Recorder.TickSRecording(90_000);
+        f.S.RecordTrain = true;
+        f.Recorder.TickSRecording(91_000);
+        f.Recorder.TickSRecording(91_001);
+        if (f.S.GetAllTrainRecords().Count != 1) throw new Exception("New S session after cooldown must refresh");
     }
 }

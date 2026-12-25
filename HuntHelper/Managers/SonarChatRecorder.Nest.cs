@@ -24,6 +24,7 @@ public sealed partial class SonarChatRecorder
         public string HistoryStatus { get; set; } = "";
         public bool LiveHistoryChecked { get; set; }
         public string LiveHistoryStatus { get; set; } = "";
+        public bool SnapshotDone { get; set; }
         public HashSet<(uint World, uint Mob, uint Territory, uint Instance)> Seen { get; } = new();
     }
 
@@ -36,6 +37,7 @@ public sealed partial class SonarChatRecorder
     private IReadOnlyList<NestLiveEntry>? _latestNest;
     private NestCapture? _nestA, _nestS, _requestA, _requestS;
     private long _nextNest, _nextNestWorldCheck, _nextALiveAllowed, _lastManualNestRequest;
+    private bool _hasNestRequest;
     internal string CombinedAStatus => CombinedStatus(CombinedStatus(CombinedStatus(AStatus, _nestA?.Status), _nestA?.LiveHistoryStatus), _nestA?.HistoryStatus);
     internal string CombinedSStatus => CombinedStatus(SStatus, _nestS?.Status);
     internal string CompactAStatus => FormatCompactSyncStatus(AStatus, _nestA?.Status, _config.HuntTrainCaptureSonar, _config.HuntTrainCaptureNest, _nestA?.LiveHistoryStatus);
@@ -126,10 +128,15 @@ public sealed partial class SonarChatRecorder
         return string.Empty;
     }
 
+    private const long ManualNestSyncCooldownMs = 300_000; // 5-minute cooldown for manual Nest refreshes
+
     private void RequestManualNestSync(bool sRank, long now)
     {
         if (!_client.IsLoggedIn || ResolveMap == null || (NestReader == null && ReadNest == null)) return;
         if (sRank && !CaptureNestS || !sRank && !CaptureNestA) return;
+        // Drain any already-completed transfer before evaluating cooldown so fresh data is immediately reusable.
+        if (_nestRequest is { IsCompleted: true }) TickNest(now);
+        var nestCooldownReady = !_hasNestRequest || now - _lastManualNestRequest >= ManualNestSyncCooldownMs;
         if (sRank)
         {
             _nestS ??= new(0);
@@ -139,20 +146,27 @@ public sealed partial class SonarChatRecorder
                 if (string.IsNullOrEmpty(_nestS.Status)) _nestS.Status = "雀巢：正在同步…";
                 return;
             }
-            if (_lastManualNestRequest == 0 || now - _lastManualNestRequest >= ManualSyncCooldownMs)
+            if (nestCooldownReady)
             {
-                // Drain any already-completed prior transfer before issuing a fresh manual request.
-                if (_nestRequest is { IsCompleted: true }) TickNest(now);
-                _nestS = new(0) { Status = "雀巢：正在同步…" };
+                // Preserve Seen across manual refreshes so a row the user deleted is never reinserted.
+                _nestS.SnapshotDone = false;
+                _nestS.Status = "雀巢：正在同步…";
                 _requestS = null;
-                if (now < _nextNest) _nextNest = now;
-                if (now < _nextALiveAllowed) _nextALiveAllowed = now;
+                _nextNest = now;
+                _nextALiveAllowed = now;
                 _lastManualNestRequest = now;
+                _hasNestRequest = true;
                 TickNest(now);
             }
             else if (_latestNest != null)
             {
+                _nestS.SnapshotDone = true;
                 ApplyNest(_nestS, _latestNest);
+            }
+            else
+            {
+                var remainSec = Math.Max(1, (int)Math.Ceiling((ManualNestSyncCooldownMs - (now - _lastManualNestRequest)) / 1000.0));
+                _nestS.Status = $"雀巢冷却中（{remainSec}s 后可手动重刷）";
             }
             return;
         }
@@ -161,15 +175,24 @@ public sealed partial class SonarChatRecorder
             if (_nestA != null) _requestA = _nestA;
             return;
         }
-        if (_lastManualNestRequest == 0 || now - _lastManualNestRequest >= ManualSyncCooldownMs)
+        if (nestCooldownReady)
         {
-            if (_nestRequest is { IsCompleted: true }) TickNest(now);
-            if (_nestA != null) _nestA.LiveHistoryChecked = false;
-            if (now < _nextNest) _nextNest = now;
-            if (now < _nextALiveAllowed) _nextALiveAllowed = now;
+            if (_nestA != null) { _nestA.LiveHistoryChecked = false; _nestA.SnapshotDone = false; }
+            _nextNest = now;
+            _nextALiveAllowed = now;
             if (now < _nextALiveHistoryCheck) _nextALiveHistoryCheck = now;
             _lastManualNestRequest = now;
+            _hasNestRequest = true;
             TickNest(now);
+        }
+        else if (_nestA != null)
+        {
+            if (_latestNest != null) ApplyNest(_nestA, _latestNest);
+            else
+            {
+                var remainSec = Math.Max(1, (int)Math.Ceiling((ManualNestSyncCooldownMs - (now - _lastManualNestRequest)) / 1000.0));
+                _nestA.Status = $"雀巢冷却中（{remainSec}s 后可手动重刷）";
+            }
         }
     }
 
@@ -179,11 +202,11 @@ public sealed partial class SonarChatRecorder
         _nestSession?.Dispose();
         _nestSession = null;
         _nestA = _nestS = _requestA = _requestS = _aLiveHistoryOwner = null;
-        _latestNest = null;
-        // A quick off/on must not start a second HTTP transfer while cancellation drains.
+        // Retain _latestNest, _nextNest, _nextALiveAllowed and _nextALiveHistoryQuery across stop/start
+        // so toggling recording or changing worlds never bypasses the shared polling interval.
         if (_nestRequest is { IsCompleted: true }) _nestRequest = null;
         if (_aLiveHistoryRequest is { IsCompleted: true }) _aLiveHistoryRequest = null;
-        _nextNest = _nextNestWorldCheck = _nextALiveHistoryCheck = 0;
+        _nextNestWorldCheck = _nextALiveHistoryCheck = 0;
     }
 
     private bool CaptureNestA => _a.CanRecord && _config.HuntTrainCaptureNest;
@@ -191,15 +214,16 @@ public sealed partial class SonarChatRecorder
 
     private void JoinNest(NestCapture capture, ref NestCapture? subscriber, long now)
     {
-        // The other rank may already have requested the all-world board this interval.
-        // Never reuse an earlier subscription after a stop or a world change.
-        if (subscriber == null && _nestSession != null && now < _nextNest &&
-            (_nestRequest != null || _latestNest != null))
+        // Reuse an in-flight or recent all-world snapshot instead of hitting Nest again.
+        if (subscriber == null && (_nestRequest != null || (_latestNest != null && now < _nextNest)))
         {
             subscriber = capture;
-            if (_nestRequest == null) ApplyNest(capture, _latestNest!);
+            if (_nestRequest == null && _latestNest != null)
+            {
+                capture.SnapshotDone = true;
+                ApplyNest(capture, _latestNest);
+            }
         }
-        else if (_nestSession == null) _nextNest = 0;
     }
 
     // Only the HTTP read runs in the background. Each subscriber is tied to a single
@@ -245,17 +269,30 @@ public sealed partial class SonarChatRecorder
             if (_nestSession == null) _nestRequest = null;
             if (_nestRequest == null)
             {
-                if (now < _nextNest || a && now < _nextALiveAllowed) return;
-                if (_nestA == null && (_nestS == null || _s.CurrentWorldId == 0))
+                // Fetch ONLY once when recording opens (or on explicit manual sync); never poll periodically while recording stays open.
+                var needA = _nestA != null && !_nestA.SnapshotDone;
+                var needS = _nestS != null && !_nestS.SnapshotDone;
+                if (!needA && !needS) return;
+                if (now < _nextNest || (needA && !needS && now < _nextALiveAllowed))
                 {
-                    _nextNest = now + 1000;
+                    if (_latestNest != null)
+                    {
+                        if (needS) { _nestS!.SnapshotDone = true; ApplyNest(_nestS, _latestNest); }
+                        if (needA) { _nestA!.SnapshotDone = true; ApplyNest(_nestA, _latestNest); }
+                    }
                     return;
                 }
+                if (_nestA == null && (_nestS == null || _s.CurrentWorldId == 0)) return;
+                // Keep the 5-minute Nest manual-refresh cooldown anchored to the last actual Nest fetch.
+                _lastManualNestRequest = now;
+                _hasNestRequest = true;
                 _nestSession ??= new CancellationTokenSource();
-                _nextNest = now + 30_000;
+                _nextNest = now + NestReconnectCooldownMs;
                 _nextALiveAllowed = _nextNest;
-                _requestA = _nestA;
-                _requestS = _nestS;
+                _requestA = needA ? _nestA : null;
+                _requestS = needS ? _nestS : null;
+                if (needA) _nestA!.SnapshotDone = true;
+                if (needS) _nestS!.SnapshotDone = true;
                 _latestNest = null;
                 _nestRequest = (ReadNest ?? NestReader!.ReadAsync)(_nestSession.Token);
                 // A stopped session may no longer be polled when an HTTP timeout arrives.
@@ -274,9 +311,15 @@ public sealed partial class SonarChatRecorder
         {
             if (_nestA != null) NestFailure(_nestA, ex);
             if (_nestS != null) NestFailure(_nestS, ex);
-            _nextNest = now + 30_000;
+            _nextNest = now + NestReconnectCooldownMs;
+            // On transport failure allow a manual retry after 60s instead of locking the button for the full 5 minutes.
+            _lastManualNestRequest = now - ManualNestSyncCooldownMs + NestFailureRetryMs;
+            _hasNestRequest = true;
         }
     }
+
+    private const int NestReconnectCooldownMs = 90_000;
+    private const long NestFailureRetryMs = 60_000;
 
     private static void NestFailure(NestCapture capture, Exception error)
     {
@@ -337,14 +380,16 @@ public sealed partial class SonarChatRecorder
             _nextALiveHistoryCheck = now + 1000;
             var current = _a.CurrentWorldId;
             if (current == 0 || !_a.ManualARecording && current != capture.World) return;
-            var worlds = _a.ManualARecording
+            var allWorlds = _a.ManualARecording
                 ? _a.ManualARecordingWorlds.Where(id => id != 0).Distinct().ToArray()
                 : [current];
-            if (worlds.Length == 0)
+            if (allWorlds.Length == 0)
             {
                 capture.LiveHistoryChecked = true;
                 return;
             }
+            var capped = allWorlds.Length > NestLiveReader.MaxALiveHistoryWorldsPerRequest;
+            var worlds = capped ? allWorlds.Take(NestLiveReader.MaxALiveHistoryWorldsPerRequest).ToArray() : allWorlds;
             if (now < _nextALiveHistoryQuery)
             {
                 capture.LiveHistoryChecked = true;
@@ -354,10 +399,12 @@ public sealed partial class SonarChatRecorder
             var lookbackHours = _a.ManualARecording
                 ? CnWorldCatalog.GetALiveHistoryLookbackHours(_a.ManualARecordingVersion)
                 : 24.0;
-            _nextALiveHistoryQuery = now + 2_000;
+            _nextALiveHistoryQuery = now + 30_000;
             _aLiveHistoryOwner = capture;
             _aLiveHistoryHours = lookbackHours;
-            capture.LiveHistoryStatus = "雀巢历史：正在补全旧点…";
+            capture.LiveHistoryStatus = capped
+                ? $"雀巢历史：正在补全前 {NestLiveReader.MaxALiveHistoryWorldsPerRequest} 服旧点…"
+                : "雀巢历史：正在补全旧点…";
             _aLiveHistoryRequest = (ReadNestALiveHistory ?? NestReader!.ReadALiveHistoryAsync)(worlds, lookbackHours, _nestSession.Token);
             _ = _aLiveHistoryRequest.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
