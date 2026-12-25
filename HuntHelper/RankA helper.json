@@ -2,7 +2,7 @@
   "Author": "img02 / Laficia",
   "Name": "RankA/S Helper",
   "Punchline": "魔改自 HuntHelper（HHT），你开 28 服 A 车，S 车也开。",
-  "Changelog": "大幅降低雀巢与熊站请求频率：取消录制后台定时轮询，改为 25 分钟共享落盘缓存、5 分钟手动冷却、内置 5 张地图静态点位、统一 UA 与限流熔断，并接入 Sonar 本地 A/S 击杀同步。",
+  "Changelog": "",
   "Description": "基于 img02/HuntHelper 的国服定制版。输入 /hht 打开 A 车，/hhs 打开 S 车，/hh 打开狩猎地图。\n支持按区服和版本管理车序、导入导出分享码、同步 Sonar 与雀巢播报、自定义报点宏与 S 车带车。",
   "Tags": [
     "RankA helper",
