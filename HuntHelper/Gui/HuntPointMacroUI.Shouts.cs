@@ -14,7 +14,7 @@ public sealed partial class HuntPointMacroUI
     internal Action<string>? WriteRiftMacro { get; set; }
     private static readonly (string Label, (string Key, string Label)[] Items)[] ShoutGroups =
     [
-        ("报点", [("a", "A 报点"), ("a80", "A 80%播报"), ("traffic", "堵车宏"), ("s", "S 报点"), ("current", "当前站"), ("rift", "狭缝点位"), ("split", "分流宏"), ("queue", "排队宏")]),
+        ("报点", [("a", "A 报点"), ("a80", "A 80%播报"), ("traffic", "堵车宏"), ("transfer", "转站宏"), ("s", "S 报点"), ("current", "当前站"), ("rift", "狭缝点位"), ("split", "分流宏"), ("queue", "排队宏")]),
         ("报时", [("unset", "未定"), ("et", "ET"), ("lt", "LT"), ("countdown", "LT 倒计时")]),
         ("感谢", [("thanks", "感谢触发"), ("joint", "共同触发")])
     ];
@@ -67,6 +67,10 @@ public sealed partial class HuntPointMacroUI
         "a" => defaults ? HuntPointMacroSettings.DefaultTemplate : _settings.A,
         "a80" => defaults ? HuntPointMacroSettings.DefaultAAuto80Call : (string.IsNullOrWhiteSpace(_settings.AAuto80CallTemplate) ? HuntPointMacroSettings.DefaultAAuto80Call : _settings.AAuto80CallTemplate),
         "traffic" => defaults ? HuntPointMacroSettings.DefaultTrafficMacro : (string.IsNullOrWhiteSpace(_settings.TrafficMacroTemplate) ? HuntPointMacroSettings.DefaultTrafficMacro : _settings.TrafficMacroTemplate),
+        "transfer" => defaults ? HuntPointMacroSettings.DefaultTransferMacroText :
+            (_settings.Custom?.FirstOrDefault(m => m.Id == HuntPointMacroSettings.DefaultTransferMacroId)?.Text is { } transferText && !string.IsNullOrWhiteSpace(transferText)
+                ? transferText
+                : HuntPointMacroSettings.DefaultTransferMacroText),
         "s" => defaults ? HuntPointMacroSettings.DefaultSTemplate : _settings.S,
         "current" => defaults ? HuntPointMacroSettings.DefaultCurrentCall : _settings.CurrentCallTemplate,
         "thanks" => defaults ? HuntPointMacroSettings.DefaultTriggerThanksTemplate : _settings.TriggerThanksTemplate,
@@ -84,6 +88,14 @@ public sealed partial class HuntPointMacroUI
             case "a": _settings.A = value; break;
             case "a80": _settings.AAuto80CallTemplate = value; break;
             case "traffic": _settings.TrafficMacroTemplate = value; break;
+            case "transfer":
+                _settings.Custom ??= new();
+                var transfer = _settings.Custom.FirstOrDefault(m => m.Id == HuntPointMacroSettings.DefaultTransferMacroId);
+                if (transfer == null)
+                    _settings.Custom.Add(new Utilities.HuntCustomMacro { Id = HuntPointMacroSettings.DefaultTransferMacroId, Name = "转站宏", Text = value });
+                else
+                    transfer.Text = value;
+                break;
             case "s": _settings.S = value; break;
             case "current": _settings.CurrentCallTemplate = value; break;
             case "split": _settings.SplitShoutTemplate = value; break;
@@ -124,6 +136,7 @@ public sealed partial class HuntPointMacroUI
             }
             _shoutDrafts.Remove(key);
             _shoutNames.Remove(key);
+            if (key == "transfer") _drafts.Remove(HuntPointMacroSettings.DefaultTransferMacroId);
             _shoutStatus = "已保存";
         }
         catch (Exception ex) { _shoutStatus = "保存失败，草稿已保留。" + ex.Message; }
@@ -148,15 +161,15 @@ public sealed partial class HuntPointMacroUI
             var previewDraft = key == "queue"
                 ? draft.Replace("<人数>", "35").Replace("<时间>", "2分钟").Replace("<目标服>", "红茶川")
                 : draft.Replace("<时间>", "12:30");
-            var example = HuntPointMacro.ExampleText(previewDraft, key is "a" or "a80" or "traffic" ? "A" : "S");
+            var example = HuntPointMacro.ExampleText(previewDraft, key is "a" or "a80" or "traffic" or "transfer" ? "A" : "S");
             var expandedExample = example
                 .Replace("<flag>", "点位", StringComparison.OrdinalIgnoreCase)
                 .Replace("<水晶坐标>", "水晶附近点位", StringComparison.OrdinalIgnoreCase)
                 .Replace("<大水晶坐标>", "水晶附近点位", StringComparison.OrdinalIgnoreCase)
                 .Replace("<水晶flag>", "水晶附近点位", StringComparison.OrdinalIgnoreCase);
-            var lines = HuntPointChatDelivery.Build(HuntPointMacro.Expand(expandedExample, null, key is "a" or "a80" or "traffic" ? "A" : "S", 0));
+            var lines = HuntPointChatDelivery.Build(HuntPointMacro.Expand(expandedExample, null, key is "a" or "a80" or "traffic" or "transfer" ? "A" : "S", 0));
             if (!lines.Any(l => !l.IsWaitOnly)) { _shoutError = "请填写喊话内容。"; return; }
-            if (key is not ("a" or "a80" or "traffic" or "s" or "rift" or "split" or "queue") && (lines.Count != 1 ||
+            if (key is not ("a" or "a80" or "traffic" or "transfer" or "s" or "rift" or "split" or "queue") && (lines.Count != 1 ||
                 !HuntPointMacro.IsChatCommand(lines[0].Channel) || lines[0].WaitSeconds > 0))
             { _shoutError = "请填写单行聊天宏，如 /sh 喊话内容。"; return; }
             _shoutPreview = example;
@@ -241,6 +254,7 @@ public sealed partial class HuntPointMacroUI
             "current" or "unset" => "游戏实时替换：<t> 当前目标  <targethpp> 目标血量  <pos> 当前位置  <hpp> 自身血量",
             "a80" => "A 怪血量降至 80% 时自动播报（需在设置开启「自动播报」）。未选中目标时自动替为怪名、实测血量%与怪坐标旗标",
             "traffic" => "堵车宏（需在「功能」窗口开启「堵车模式」开关）。无分线时 <flag> 自动替换为下一只 A 怪最近大水晶；有分线时直接发 A 怪点位",
+            "transfer" => "转站宏（用于 A 车悬浮条「转站」按钮与宏集合），目标固定为下一服第一只存活 A 怪。支持多行与 <wait.N>",
             "rift" => "<记录服务器> 狭缝所在服  <flag> 狭缝点位 ｜游戏实时替换：<pos>",
             "split" => "点击 S 车顶部「分流宏」按钮发送，支持多行与 <wait.N> ｜游戏实时：<pos> <t>",
             "queue" => "点击跨服排队/队尾胶囊发送。<人数> 当前排队/队尾人数  <时间> 预计等待（如 2分钟 / 45秒）  <目标服> 目标服务器",
@@ -254,6 +268,7 @@ public sealed partial class HuntPointMacroUI
             "current" or "unset" => [("<t>", "当前目标（游戏实时替换）"), ("<targethpp>", "目标血量%（游戏实时替换）"), ("<pos>", "玩家当前位置（游戏实时替换）"), ("<hpp>", "自身血量%（游戏实时替换）")],
             "a80" => [("<t>", "当前目标（未选中时自动替换为怪名）"), ("<targethpp>", "目标血量%（未选中时自动替换实测%）"), ("<pos>", "玩家位置（未选中时自动替换怪坐标旗标）"), ("<名字>", "记录怪物名"), ("<flag>", "记录点位链接")],
             "traffic" => [("<flag>", "自动取大水晶（无分线）或 A 怪点位（有分线）"), ("<名字>", "记录怪物名"), ("<服务器>", "同服显示本地"), ("<分线>", "分线编号")],
+            "transfer" => [("<服务器>", "下一站服务器名"), ("<水晶坐标>", "最近大水晶附近点位（略微错开不挡点击）"), ("<flag>", "记录点位链接"), ("<名字>", "记录怪物名"), ("<wait.3>", "延迟3秒再发下一行")],
             "rift" => [("<记录服务器>", "狭缝所在服务器"), ("<flag>", "狭缝点位链接"), ("<pos>", "玩家当前位置（游戏实时替换）")],
             "split" => [("<wait.2>", "延迟2秒再发下一行"), ("<pos>", "玩家当前位置（游戏实时替换）"), ("<t>", "当前目标（游戏实时替换）")],
             "queue" => [("<人数>", "排队/队尾人数"), ("<时间>", "预计等待时间（如 2分钟）"), ("<目标服>", "目标服务器名"), ("<wait.2>", "延迟2秒再发下一行")],

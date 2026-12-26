@@ -218,7 +218,7 @@ internal static class HuntQuickBarUI
                 DrawGroupCaption("工具", toolsW, mutedCol, scale);
                 ImGui.SetCursorPosY(ImGui.GetCursorPosY() + (mainH - smallH) * 0.5f);
                 var transferTip = transferTarget != null
-                    ? $"发送转站宏 → {transferTarget.WorldName} · {transferTarget.Name}"
+                    ? $"发送转站宏 → {transferTarget.WorldName} · {transferTarget.Name}\n（可在「功能 → 喊话模板 → 转站宏」修改）"
                     : "暂无下一个有存活 A 怪的服务器";
                 if (ActionBtn(FontAwesomeIcon.Route, "转站", "QBATransfer", transferTarget != null && !macroBusy, transferTip, QuickBtnTone.Neutral, smallH, scale))
                     onTransfer();
