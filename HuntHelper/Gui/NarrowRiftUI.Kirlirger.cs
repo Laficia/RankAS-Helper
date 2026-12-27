@@ -25,11 +25,11 @@ internal sealed partial class NarrowRiftUI
     private void EnsureKirlirgerFresh()
     {
         if (_kirlTask != null) return;
-        if (_kirlSnapshot == null || DateTimeOffset.UtcNow - _kirlSnapshot.FetchedAt >= KirlAutoRefreshInterval)
-            RequestKirlirgerFetch(forceRefresh: false);
+        if (_kirlSnapshot == null)
+            RequestKirlirgerFetch(forceRefresh: false, cacheOnly: true);
     }
 
-    private void RequestKirlirgerFetch(bool forceRefresh = false)
+    private void RequestKirlirgerFetch(bool forceRefresh = false, bool cacheOnly = false)
     {
         CancelKirlirgerRequest();
         _kirlCts = new CancellationTokenSource();
@@ -38,11 +38,13 @@ internal sealed partial class NarrowRiftUI
         var dc = _kirlDcFilter;
         var gen = Interlocked.Increment(ref _kirlReqGen);
         PrepareLocalSonarSnapshot?.Invoke();
-        _kirlTask = Task.Run(() => kirlirgerClient.FetchProgressiveAsync(dc, forceRefresh, snap =>
-        {
-            if (Volatile.Read(ref _kirlReqGen) == gen && !token.IsCancellationRequested)
-                Interlocked.Exchange(ref _kirlPendingSnapshot, snap);
-        }, token), token);
+        _kirlTask = Task.Run(() => cacheOnly
+            ? kirlirgerClient.FetchCachedOnlyAsync(dc, token)
+            : kirlirgerClient.FetchProgressiveAsync(dc, forceRefresh, snap =>
+            {
+                if (Volatile.Read(ref _kirlReqGen) == gen && !token.IsCancellationRequested)
+                    Interlocked.Exchange(ref _kirlPendingSnapshot, snap);
+            }, token), token);
     }
 
     private void CancelKirlirgerRequest()

@@ -74,6 +74,7 @@ namespace HuntHelper
             catch { SSBossMacro = previous; throw; }
         }
         public bool ConvertTextMapCoordinates { get; set; } = true;
+        public bool ConvertEtToLocalTime { get; set; } = false;
         public bool SonarSyncAKills { get; set; } = true;
         public bool SonarSyncSKills { get; set; } = true;
         public bool HuntDeathMonitoring { get; set; } = true;

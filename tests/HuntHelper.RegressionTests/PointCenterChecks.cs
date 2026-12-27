@@ -24,6 +24,8 @@ internal static class PointCenterChecks
         ("HuntPointMacroManager dispatches SS minion and fixed SS boss broadcasts with distinct flags and restores user flag", SSMinionMultiFlagDispatch),
         ("Rift sorting, S-train live insertion, cooling lists and trigger presets/history persist cleanly", PointCenterV84Upgrades),
         ("NestDirectSpotService computes local golden-rule exclusions, ignores live S sightings, shares 5-minute cache and persists tab order", SharedBucketCacheAndRiftClient),
+        ("Nest 429/failure never poisons 25-min CoveredLabels cache, never emits fake all-green stops and recovers after backoff", Nest429NoCachePoison),
+        ("Bear-first timers, manual cacheOnly mode, 2-hour single-point cache persistence and Nest fallback", BearFirstTimersAndManualCacheOnly),
     ];
 
     private static void RiftTriggerProgress()
@@ -661,9 +663,9 @@ internal static class PointCenterChecks
 
         using var shared = new BucketFeedCache(handler, () => now);
         // Disable Bear URL here so this test explicitly exercises pure Nest golden-rule local exclusion
-        using var rift = new NarrowRiftBucketClient(shared, NestDirectSpotService.DefaultNestBaseUrl, () => now, bearHuntMapUrl: "", useBuiltInZonePoints: false);
-        using var afk = new AfkSpotClient(NestDirectSpotService.DefaultNestBaseUrl, shared, () => now, bearHuntMapUrl: "", useBuiltInZonePoints: false);
-        using var kirl = new KirlirgerClient(NestDirectSpotService.DefaultNestBaseUrl, shared, () => now, bearHuntMapUrl: "", useBuiltInZonePoints: false);
+        using var rift = new NarrowRiftBucketClient(shared, NestDirectSpotService.DefaultNestBaseUrl, () => now, bearHuntMapUrl: "", useBuiltInZonePoints: false, bearTrackerRootUrl: "");
+        using var afk = new AfkSpotClient(NestDirectSpotService.DefaultNestBaseUrl, shared, () => now, bearHuntMapUrl: "", useBuiltInZonePoints: false, bearTrackerRootUrl: "");
+        using var kirl = new KirlirgerClient(NestDirectSpotService.DefaultNestBaseUrl, shared, () => now, bearHuntMapUrl: "", useBuiltInZonePoints: false, bearTrackerRootUrl: "");
 
         // 1. First Rift load hits Nest directly and locks 银泪湖 to built-in #6 (17.61, 30.31) via golden rule + ignoring live S
         var r1 = rift.FetchAsync("豆豆柴", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
@@ -694,7 +696,7 @@ internal static class PointCenterChecks
         // 4. Rapid manual refresh within 30s is served from cache without hitting Nest again
         var nowEarly = new DateTimeOffset(2026, 12, 20, 1, 0, 5, TimeSpan.Zero);
         using var shared2 = new BucketFeedCache(handler, () => nowEarly);
-        using var rift2 = new NarrowRiftBucketClient(shared2, NestDirectSpotService.DefaultNestBaseUrl, () => nowEarly, bearHuntMapUrl: "");
+        using var rift2 = new NarrowRiftBucketClient(shared2, NestDirectSpotService.DefaultNestBaseUrl, () => nowEarly, bearHuntMapUrl: "", bearTrackerRootUrl: "");
         var prevHits = hits;
         _ = rift2.FetchAsync("豆豆柴", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
         var afterFirst = hits;
@@ -1017,6 +1019,183 @@ internal static class PointCenterChecks
         // 5. Late arrival sighting of a living minion arms session -> 9331 fires BossSpawned
         tracker.ArmFromSighting(1187, 1183, t0.AddMinutes(50));
         Check(tracker.HandleLogMessage(SSMinionCatalog.BossSpawnedLogMessageId, 1187, 1183, t0.AddMinutes(52)) == SSLogOutcome.BossSpawned);
+    }
+
+    private static void Nest429NoCachePoison()
+    {
+        var now = new DateTimeOffset(2026, 12, 28, 1, 0, 0, TimeSpan.Zero);
+        var anchor = now.AddHours(-100);
+        var timersJson = $$"""
+        {
+          "type": "timers", "region": "cn", "rank": "S",
+          "results": [
+            {
+              "id": 10622,
+              "worlds": [
+                { "world": { "id": 1201, "name": "红茶川", "label": "HongChaChuan2", "dc": "豆豆柴" }, "instance_count": 1,
+                  "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchor:O}}", "window_start": "{{anchor.AddHours(84):O}}", "window_end": "{{anchor.AddHours(132):O}}", "state": "window", "percent": 33.3 }] }
+              ]
+            }
+          ]
+        }
+        """;
+        var obsTs = anchor.AddHours(2).ToUnixTimeMilliseconds();
+        var histOkJson = $$"""
+        {
+          "type": "history", "hasMore": false, "results": [
+            { "territoryId": "960", "worldName": "红茶川", "rank": "B", "x": "8.23", "y": "20.42", "lastUpdated": {{obsTs}} }
+          ]
+        }
+        """;
+        var rateLimitNest = true;
+        var histHits = 0;
+        var handler = new DualSourceStubHandler((req, _) =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("/public/huntmap"))
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+            if (url.Contains("/api/hunts/timers"))
+                return MakeJsonResp(timersJson);
+            if (url.Contains("/api/hunts/snapshot"))
+                return rateLimitNest
+                    ? new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = new StringContent("{}", Encoding.UTF8, "application/json") }
+                    : MakeJsonResp("""{"results":[]}""");
+            if (url.Contains("/api/hunts/history"))
+            {
+                histHits++;
+                if (rateLimitNest)
+                {
+                    var r429 = new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+                    r429.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(60));
+                    return r429;
+                }
+                return MakeJsonResp(histOkJson);
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var cache = new BucketFeedCache(handler, () => now);
+        using var service = new NestDirectSpotService(cache, utcNow: () => now);
+        var snap1 = service.FetchNarrowRiftAsync("豆豆柴", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
+        Check(snap1.OpenStops.Count == 0, $"Expected 0 stops when Nest returns 429, got {snap1.OpenStops.Count}");
+        Check(snap1.UnmappedOpenWorlds.Count == 1, $"Expected 1 unmapped world when Nest fails, got {snap1.UnmappedOpenWorlds.Count}");
+        Check(snap1.SourceSummary != null && snap1.SourceSummary.Contains("限流"), $"Expected rate-limit status hint, got '{snap1.SourceSummary}'");
+
+        // Advance past the 60s Nest backoff (still well inside 25-min TTL) and recover Nest.
+        now = now.AddSeconds(65);
+        rateLimitNest = false;
+        var snap2 = service.FetchNarrowRiftAsync("豆豆柴", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
+        Check(histHits >= 1, $"Expected Nest history retry after backoff (cache must not be poisoned), histHits={histHits}");
+        // Built-in 960 has 9 S points; 1 observation (8.23, 20.42) eliminates point #1 -> 8 remaining green points.
+        Check(snap2.OpenStops.Count == 8 && !snap2.OpenStops.Any(s => s.PointId == 1),
+            $"Expected 8 real green stops excluding #1 after recovery, got {snap2.OpenStops.Count}");
+    }
+
+    private static void BearFirstTimersAndManualCacheOnly()
+    {
+        var now = new DateTimeOffset(2026, 12, 28, 2, 0, 0, TimeSpan.Zero);
+        var deathSec = now.AddHours(-100).ToUnixTimeSeconds();
+        var bearTimersJson = $$"""
+        {
+          "timers": [
+            { "huntName": "Narrow-rift", "huntKey": "Narrow-rift", "worldName": "红茶川", "lastDeathTime": {{deathSec}}, "isMaint": false, "missingCounter": 0.0 }
+          ]
+        }
+        """;
+        var bearSingleMapJson = """{"spawnPoints":[{"x":17.61,"y":30.31,"state":false}]}""";
+        var tempPath = Path.Combine(Path.GetTempPath(), $"hh_bear_pc_{Guid.NewGuid():N}.json");
+        int bearPageHits = 0, bearTimerHits = 0, bearMapHits = 0, nestHits = 0;
+        var failBear = false;
+
+        var handler = new DualSourceStubHandler((req, _) =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("nest.garlandtools.cn"))
+            {
+                nestHits++;
+                var anchor = now.AddHours(-100);
+                return MakeJsonResp($$"""
+                {
+                  "type": "timers", "region": "cn", "rank": "S",
+                  "results": [
+                    { "id": 10622, "worlds": [
+                      { "world": { "id": 1201, "name": "红茶川", "label": "HongChaChuan2", "dc": "豆豆柴" }, "instance_count": 1,
+                        "timers": [{ "instance": 0, "anchor": "kill", "anchor_at": "{{anchor:O}}", "window_start": "{{anchor.AddHours(84):O}}", "window_end": "{{anchor.AddHours(132):O}}", "state": "window", "percent": 33.3 }] }
+                    ]}
+                  ]
+                }
+                """);
+            }
+            if (url == "https://tracker.beartoolkit.com/")
+            {
+                bearPageHits++;
+                return new HttpResponseMessage(failBear ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""<input name="csrfmiddlewaretoken" value="test-csrf-token-123456">""", Encoding.UTF8, "text/html")
+                };
+            }
+            if (url.Contains("/api/lastDeathTimers"))
+            {
+                bearTimerHits++;
+                return failBear
+                    ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}", Encoding.UTF8, "application/json") }
+                    : MakeJsonResp(bearTimersJson, remaining: 18);
+            }
+            if (url.Contains("/public/huntmap"))
+            {
+                bearMapHits++;
+                return MakeJsonResp(bearSingleMapJson, remaining: 17);
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        try
+        {
+            using (var cache = new BucketFeedCache(handler, () => now, diskCachePath: tempPath))
+            using (var service = new NestDirectSpotService(cache, utcNow: () => now, bearTrackerRootUrl: BucketFeedCache.DefaultBearTrackerRoot))
+            {
+                // 1. cacheOnly with empty disk performs 0 HTTP requests
+                var empty = service.FetchNarrowRiftAsync("豆豆柴", forceRefresh: false, CancellationToken.None, cacheOnly: true).GetAwaiter().GetResult();
+                Check(bearPageHits == 0 && bearTimerHits == 0 && bearMapHits == 0 && nestHits == 0, "cacheOnly must make 0 HTTP calls");
+                Check(empty.OpenStops.Count == 0 && empty.WarningNote != null && empty.WarningNote.Contains("刷新"), "Expected manual refresh prompt when uncached");
+
+                // 2. Manual fetch hits Bear ONLY (0 Nest calls) and locks single point #6 (17.61, 30.31)
+                var live = service.FetchNarrowRiftAsync("豆豆柴", forceRefresh: true, CancellationToken.None, cacheOnly: false).GetAwaiter().GetResult();
+                Check(bearPageHits == 1 && bearTimerHits == 1 && bearMapHits == 1 && nestHits == 0,
+                    $"Expected Bear-only fetch (1/1/1/0), got page={bearPageHits} timers={bearTimerHits} map={bearMapHits} nest={nestHits}");
+                Check(live.OpenStops.Count == 1 && live.OpenStops[0].WorldName == "红茶川" && live.OpenStops[0].PointId == 6,
+                    $"Expected 1 locked Bear stop #6, got {live.OpenStops.Count}");
+            }
+
+            // 3. Reload from disk after 90 min: single-point Bear map stays valid (2h TTL) -> 0 HTTP calls in cacheOnly
+            now = now.AddMinutes(90);
+            using (var reloaded = new BucketFeedCache(handler, () => now, diskCachePath: tempPath))
+            using (var svc2 = new NestDirectSpotService(reloaded, utcNow: () => now, bearTrackerRootUrl: BucketFeedCache.DefaultBearTrackerRoot))
+            {
+                var fromDisk = svc2.FetchNarrowRiftAsync("豆豆柴", forceRefresh: false, CancellationToken.None, cacheOnly: true).GetAwaiter().GetResult();
+                Check(bearTimerHits == 1 && bearMapHits == 1 && nestHits == 0, "cacheOnly disk reload must make 0 HTTP calls");
+                Check(fromDisk.OpenStops.Count == 1 && fromDisk.OpenStops[0].PointId == 6, "Expected persisted single-point stop #6");
+
+                // 4. Manual refresh at +90m refreshes timers (25m TTL expired) while reusing single-point map (2h TTL still fresh!)
+                var refreshed = svc2.FetchNarrowRiftAsync("豆豆柴", forceRefresh: false, CancellationToken.None, cacheOnly: false).GetAwaiter().GetResult();
+                Check(bearTimerHits == 2 && bearMapHits == 1 && nestHits == 0,
+                    $"Expected single-point 2h TTL reuse (timers=2 map=1 nest=0), got timers={bearTimerHits} map={bearMapHits} nest={nestHits}");
+                Check(refreshed.OpenStops.Count == 1 && refreshed.OpenStops[0].PointId == 6, "Expected stop #6 preserved");
+            }
+
+            // 5. When Bear timers fail, service falls back to Nest timers cleanly
+            failBear = true;
+            using (var fbCache = new BucketFeedCache(handler, () => now.AddMinutes(10)))
+            using (var fbSvc = new NestDirectSpotService(fbCache, utcNow: () => now.AddMinutes(10), bearTrackerRootUrl: BucketFeedCache.DefaultBearTrackerRoot))
+            {
+                var fb = fbSvc.FetchNarrowRiftAsync("豆豆柴", forceRefresh: true, CancellationToken.None, cacheOnly: false).GetAwaiter().GetResult();
+                Check(nestHits >= 1 && fb.TotalOpen == 1, $"Expected Nest timers fallback when Bear fails, nestHits={nestHits} open={fb.TotalOpen}");
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
     }
 
     private static void Check(bool condition, string? message = null)

@@ -44,11 +44,11 @@ internal sealed partial class NarrowRiftUI
     private void EnsureRiftFresh()
     {
         if (_riftTask != null) return;
-        if (_riftSnapshot == null || DateTimeOffset.UtcNow - _riftSnapshot.FetchedAt >= RiftAutoRefreshInterval)
-            RequestRiftFetch(forceRefresh: false);
+        if (_riftSnapshot == null)
+            RequestRiftFetch(forceRefresh: false, cacheOnly: true);
     }
 
-    private void RequestRiftFetch(bool forceRefresh = false)
+    private void RequestRiftFetch(bool forceRefresh = false, bool cacheOnly = false)
     {
         CancelRiftRequest();
         _riftCts = new CancellationTokenSource();
@@ -57,11 +57,13 @@ internal sealed partial class NarrowRiftUI
         var dc = group;
         var gen = Interlocked.Increment(ref _riftReqGen);
         PrepareLocalSonarSnapshot?.Invoke();
-        _riftTask = Task.Run(() => riftBucket.FetchProgressiveAsync(dc, forceRefresh, snap =>
-        {
-            if (Volatile.Read(ref _riftReqGen) == gen && !token.IsCancellationRequested)
-                Interlocked.Exchange(ref _riftPendingSnapshot, snap);
-        }, token), token);
+        _riftTask = Task.Run(() => cacheOnly
+            ? riftBucket.FetchCachedOnlyAsync(dc, token)
+            : riftBucket.FetchProgressiveAsync(dc, forceRefresh, snap =>
+            {
+                if (Volatile.Read(ref _riftReqGen) == gen && !token.IsCancellationRequested)
+                    Interlocked.Exchange(ref _riftPendingSnapshot, snap);
+            }, token), token);
     }
 
     private void CancelRiftRequest()
@@ -245,8 +247,8 @@ internal sealed partial class NarrowRiftUI
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(cooldown > 0
-                ? $"刚刚已同步，{FormatCooldownLong(cooldown)}后可再次手动刷新（25 分钟内复用缓存，抓到死亡才自动清除）"
-                : "先秒出计时列表，再于后台温和补齐绿点；三模块共享 25 分钟缓存，抓到死亡才清除");
+                ? $"刚刚已同步，{FormatCooldownLong(cooldown)}后可再次手动刷新（不点不抓；25 分钟缓存、单点锁定 2 小时缓存）"
+                : "手动点击才抓取（先熊站、失败再雀巢；计时共用 1 次请求，排点只查当前页当前大区；25 分钟缓存、单点 2 小时缓存）");
 
         if (stamp.Length > 0)
         {
@@ -370,7 +372,7 @@ internal sealed partial class NarrowRiftUI
         resetRouteScroll = true;
         routeDrag.Cancel();
         status = "";
-        RequestRiftFetch(forceRefresh: false);
+        RequestRiftFetch(forceRefresh: false, cacheOnly: true);
     }
 
     // ── View 1: Intuitive Route Table ──

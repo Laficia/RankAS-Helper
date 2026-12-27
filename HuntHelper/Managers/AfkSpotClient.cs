@@ -127,12 +127,13 @@ public sealed class AfkSpotClient : IDisposable
         BucketFeedCache? sharedCache = null,
         Func<DateTimeOffset>? utcNow = null,
         string bearHuntMapUrl = NestDirectSpotService.DefaultBearHuntMapUrl,
-        bool useBuiltInZonePoints = true)
+        bool useBuiltInZonePoints = true,
+        string bearTrackerRootUrl = BucketFeedCache.DefaultBearTrackerRoot)
     {
         var clock = utcNow ?? (() => DateTimeOffset.UtcNow);
         _ownsCache = sharedCache == null;
         _cache = sharedCache ?? new BucketFeedCache(utcNow: clock);
-        _direct = new NestDirectSpotService(_cache, baseUrl, clock, bearHuntMapUrl, useBuiltInZonePoints);
+        _direct = new NestDirectSpotService(_cache, baseUrl, clock, bearHuntMapUrl, useBuiltInZonePoints, bearTrackerRootUrl);
     }
 
     public AfkSpotClient(
@@ -153,12 +154,15 @@ public sealed class AfkSpotClient : IDisposable
         FetchAsync(dcFilter, includeSoon, forceRefresh: false, token);
 
     public Task<AfkSpotSnapshot> FetchAsync(string dcFilter, bool includeSoon, bool forceRefresh, CancellationToken token) =>
-        _direct.FetchAfkAsync(dcFilter, includeSoon, forceRefresh, token, activeHuntKey: null, onProgress: null);
+        _direct.FetchAfkAsync(dcFilter, includeSoon, forceRefresh, token, activeHuntKey: null, onProgress: null, cacheOnly: false);
+
+    public Task<AfkSpotSnapshot> FetchCachedOnlyAsync(string dcFilter, bool includeSoon, string? activeHuntKey, CancellationToken token) =>
+        _direct.FetchAfkAsync(dcFilter, includeSoon, forceRefresh: false, token, activeHuntKey, onProgress: null, cacheOnly: true);
 
     public Task<AfkSpotSnapshot> FetchProgressiveAsync(
         string dcFilter, bool includeSoon, bool forceRefresh, string? activeHuntKey,
         Action<AfkSpotSnapshot> onProgress, CancellationToken token) =>
-        _direct.FetchAfkAsync(dcFilter, includeSoon, forceRefresh, token, activeHuntKey, onProgress);
+        _direct.FetchAfkAsync(dcFilter, includeSoon, forceRefresh, token, activeHuntKey, onProgress, cacheOnly: false);
 
     public void Dispose()
     {

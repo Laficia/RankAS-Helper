@@ -266,20 +266,20 @@ internal sealed partial class NarrowRiftUI : IDisposable
         {
             _riftSnapshot = null;
             if (_activeTab == PointCenterTab.Rift)
-                RequestRiftFetch(forceRefresh: false);
+                RequestRiftFetch(forceRefresh: false, cacheOnly: true);
         }
         if (System.Threading.Interlocked.Exchange(ref _afkKillDirty, 0) != 0)
         {
             _afkSnapshot = null;
             _afkPointsFetchedKeys.Clear();
             if (_activeTab == PointCenterTab.Afk && _afkSelectedHuntKey != KirlirgerHuntKey)
-                RequestAfkFetch(forceRefresh: false, activeHuntKey: _afkSelectedHuntKey);
+                RequestAfkFetch(forceRefresh: false, activeHuntKey: _afkSelectedHuntKey, cacheOnly: true);
         }
         if (System.Threading.Interlocked.Exchange(ref _kirlKillDirty, 0) != 0)
         {
             _kirlSnapshot = null;
             if (_activeTab == PointCenterTab.Afk && _afkSelectedHuntKey == KirlirgerHuntKey)
-                RequestKirlirgerFetch(forceRefresh: false);
+                RequestKirlirgerFetch(forceRefresh: false, cacheOnly: true);
         }
     }
 

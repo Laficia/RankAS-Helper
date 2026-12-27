@@ -99,12 +99,13 @@ public sealed class NarrowRiftBucketClient : IDisposable
         string baseUrl = AfkSpotClient.DefaultBaseUrl,
         Func<DateTimeOffset>? utcNow = null,
         string bearHuntMapUrl = NestDirectSpotService.DefaultBearHuntMapUrl,
-        bool useBuiltInZonePoints = true)
+        bool useBuiltInZonePoints = true,
+        string bearTrackerRootUrl = BucketFeedCache.DefaultBearTrackerRoot)
     {
         var clock = utcNow ?? (() => DateTimeOffset.UtcNow);
         _ownsCache = sharedCache == null;
         _cache = sharedCache ?? new BucketFeedCache(utcNow: clock);
-        _direct = new NestDirectSpotService(_cache, baseUrl, clock, bearHuntMapUrl, useBuiltInZonePoints);
+        _direct = new NestDirectSpotService(_cache, baseUrl, clock, bearHuntMapUrl, useBuiltInZonePoints, bearTrackerRootUrl);
     }
 
     public NarrowRiftBucketClient(
@@ -122,11 +123,14 @@ public sealed class NarrowRiftBucketClient : IDisposable
     public int GetRefreshCooldownSeconds() => _direct.GetRiftRefreshCooldownSeconds();
 
     public Task<NarrowRiftBucketSnapshot> FetchAsync(string dcFilter, bool forceRefresh, CancellationToken token) =>
-        _direct.FetchNarrowRiftAsync(dcFilter, forceRefresh, token, onProgress: null);
+        _direct.FetchNarrowRiftAsync(dcFilter, forceRefresh, token, onProgress: null, cacheOnly: false);
+
+    public Task<NarrowRiftBucketSnapshot> FetchCachedOnlyAsync(string dcFilter, CancellationToken token) =>
+        _direct.FetchNarrowRiftAsync(dcFilter, forceRefresh: false, token, onProgress: null, cacheOnly: true);
 
     public Task<NarrowRiftBucketSnapshot> FetchProgressiveAsync(
         string dcFilter, bool forceRefresh, Action<NarrowRiftBucketSnapshot> onProgress, CancellationToken token) =>
-        _direct.FetchNarrowRiftAsync(dcFilter, forceRefresh, token, onProgress);
+        _direct.FetchNarrowRiftAsync(dcFilter, forceRefresh, token, onProgress, cacheOnly: false);
 
     public void Dispose()
     {

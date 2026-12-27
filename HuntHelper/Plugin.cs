@@ -201,7 +201,7 @@ namespace HuntHelper
             {
                 WorldTabOrder = () => Configuration.SRankTrain.HuntTrainWorldTabOrder ??= new(),
             };
-            EorzeaClock = new EorzeaChatClock(chatGui);
+            EorzeaClock = new EorzeaChatClock(chatGui, () => Configuration.ConvertEtToLocalTime);
 
             MapUi = new MapUI(this.Configuration, clientState, playerState, objectTable, HuntManager, MapDataManager, gameGui);
             var stopCompatibility = new VnavmeshStopCompatibility(commandManager);

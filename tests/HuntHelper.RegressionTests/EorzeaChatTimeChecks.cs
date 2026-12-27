@@ -24,6 +24,7 @@ internal static class EorzeaChatTimeChecks
         ("Public ET accepts one definite time including marked, full-width and default S shout clocks", DefiniteAnnouncements),
         ("Public ET rejects uncertain, negated, local, incomplete and multiple time proposals", UncertainAnnouncements),
         ("Only original player Say, Shout, and Yell rows including self raise one public ET event", PublicChannelAndSender),
+        ("ET local time annotation defaults off and toggles live without blocking public ET announcements", LocalAnnotationToggle),
     ];
 
     private static void ManualInput()
@@ -284,5 +285,31 @@ internal static class EorzeaChatTimeChecks
         }
         host.Show(Line(XivChatType.Shout));
         if (received.Count != 4) throw new Exception("Non-public, modified, synthetic, handled, or disposed message was scheduled");
+    }
+
+    private static void LocalAnnotationToggle()
+    {
+        var config = new HuntHelper.Configuration();
+        if (config.ConvertEtToLocalTime) throw new Exception("ConvertEtToLocalTime must default to false");
+        var host = new ChatHost();
+        var received = new List<int>();
+        using var clock = new EorzeaChatClock(host, () => config.ConvertEtToLocalTime);
+        clock.PublicEtAnnounced += received.Add;
+
+        var bodyOff = new SeStringBuilder().AddText("ET12:34").BuiltString;
+        var offLine = new ChatLine(XivChatType.Shout, bodyOff) { SourceKind = XivChatRelationKind.OtherPlayer };
+        host.Show(offLine);
+        if (!ReferenceEquals(bodyOff, offLine.Message) || offLine.Message.TextValue != "ET12:34")
+            throw new Exception("ET local time annotation ran while disabled");
+        if (received.Count != 1 || received[0] != 754)
+            throw new Exception("Public ET announcement was blocked while local annotation was disabled");
+
+        config.ConvertEtToLocalTime = true;
+        var bodyOn = new SeStringBuilder().AddText("ET12:34").BuiltString;
+        var onLine = new ChatLine(XivChatType.Shout, bodyOn) { SourceKind = XivChatRelationKind.OtherPlayer };
+        host.Show(onLine);
+        var suffix = " 〔" + EorzeaChatTime.Format([754], DateTimeOffset.FromUnixTimeSeconds(4200 * 321), TimeZoneInfo.Local) + "〕";
+        if (onLine.Message.TextValue != "ET12:34" + suffix)
+            throw new Exception("ET local time annotation did not activate when enabled");
     }
 }

@@ -118,10 +118,20 @@ public sealed class NestDirectSpotService : IDisposable
         public bool TryConsume() => cache.TryConsumeColdBearToken();
     }
 
+    private static readonly Dictionary<uint, string> MobIdToBearName = new()
+    {
+        [NarrowRiftBucketClient.MobId] = NarrowRiftBucketClient.HuntKey,
+        [13444] = "Ihnuxokiy",
+        [KirlirgerClient.MobId] = KirlirgerClient.HuntKey,
+        [10617] = "Burfurlur the Canny",
+        [8653] = "Aglaope",
+    };
+
     private readonly BucketFeedCache _cache;
     private readonly bool _ownsCache;
     private readonly string _baseUrl;
     private readonly string _bearHuntMapUrl;
+    private readonly string _bearTrackerRootUrl;
     private readonly Func<DateTimeOffset> _utcNow;
 
     private readonly bool _useBuiltInZonePoints;
@@ -131,48 +141,96 @@ public sealed class NestDirectSpotService : IDisposable
         string baseUrl = DefaultNestBaseUrl,
         Func<DateTimeOffset>? utcNow = null,
         string bearHuntMapUrl = DefaultBearHuntMapUrl,
-        bool useBuiltInZonePoints = true)
+        bool useBuiltInZonePoints = true,
+        string bearTrackerRootUrl = "")
     {
         _ownsCache = sharedCache == null;
         _cache = sharedCache ?? new BucketFeedCache(utcNow: utcNow);
         _baseUrl = baseUrl.TrimEnd('/');
         _bearHuntMapUrl = bearHuntMapUrl.Trim();
+        _bearTrackerRootUrl = bearTrackerRootUrl.Trim();
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _useBuiltInZonePoints = useBuiltInZonePoints;
     }
 
     public string AllSRankTimersUrl => $"{_baseUrl}/api/hunts/timers?tracker=1&all_worlds=1&rank=S";
 
-    public int GetRiftRefreshCooldownSeconds() =>
-        _cache.GetManualRefreshCooldownSeconds(AllSRankTimersUrl);
+    private int GetTimersRefreshCooldownSeconds()
+    {
+        var nestCd = _cache.GetManualRefreshCooldownSeconds(AllSRankTimersUrl);
+        if (string.IsNullOrEmpty(_bearTrackerRootUrl)) return nestCd;
+        var bearCd = _cache.GetManualRefreshCooldownSeconds(BucketFeedCache.BuildBearTimersCacheKey(_bearTrackerRootUrl));
+        return Math.Max(bearCd, nestCd);
+    }
 
-    public int GetAfkRefreshCooldownSeconds() =>
-        _cache.GetManualRefreshCooldownSeconds(AllSRankTimersUrl);
+    public int GetRiftRefreshCooldownSeconds() => GetTimersRefreshCooldownSeconds();
 
-    public int GetKirlirgerRefreshCooldownSeconds() =>
-        _cache.GetManualRefreshCooldownSeconds(AllSRankTimersUrl);
+    public int GetAfkRefreshCooldownSeconds() => GetTimersRefreshCooldownSeconds();
+
+    public int GetKirlirgerRefreshCooldownSeconds() => GetTimersRefreshCooldownSeconds();
+
+    private async Task<(JsonDocument? Doc, bool IsBear, bool FromCache, bool RateLimited, DateTimeOffset FetchedAt)>
+        FetchTimersBearFirstAsync(bool forceRefresh, bool cacheOnly, CancellationToken token)
+    {
+        var bearKey = !string.IsNullOrEmpty(_bearTrackerRootUrl)
+            ? BucketFeedCache.BuildBearTimersCacheKey(_bearTrackerRootUrl)
+            : "";
+
+        if (cacheOnly)
+        {
+            if (bearKey.Length > 0 && _cache.TryGetCachedJsonAnyAge(bearKey, out var bearCached, out var bearAt))
+                return (bearCached, IsBear: true, FromCache: true, RateLimited: false, FetchedAt: bearAt);
+            if (_cache.TryGetCachedJsonAnyAge(AllSRankTimersUrl, out var nestCached, out var nestAt))
+                return (nestCached, IsBear: false, FromCache: true, RateLimited: false, FetchedAt: nestAt);
+            return (null, IsBear: false, FromCache: true, RateLimited: false, FetchedAt: _utcNow());
+        }
+
+        if (bearKey.Length > 0)
+        {
+            var allWorlds = AfkSpotClient.DcWorlds.Values.SelectMany(w => w).Distinct(StringComparer.Ordinal).ToArray();
+            var bearRes = await _cache.PostBearLastDeathTimersAsync(_bearTrackerRootUrl, allWorlds, forceRefresh, token).ConfigureAwait(false);
+            if (bearRes.Doc != null)
+            {
+                var at = _cache.TryGetCachedJsonAnyAge(bearKey, out var tmp, out var ts) ? ts : _utcNow();
+                tmp?.Dispose();
+                return (bearRes.Doc, IsBear: true, FromCache: bearRes.FromCache, RateLimited: bearRes.RateLimited, FetchedAt: at);
+            }
+        }
+
+        var (nestDoc, nestCachedNow) = await _cache.GetJsonOptionalAsync(AllSRankTimersUrl, forceRefresh, token).ConfigureAwait(false);
+        var nestTs = _cache.TryGetCachedJsonAnyAge(AllSRankTimersUrl, out var ntmp, out var nts) ? nts : _utcNow();
+        ntmp?.Dispose();
+        return (nestDoc, IsBear: false, FromCache: nestCachedNow, RateLimited: false, FetchedAt: nestTs);
+    }
+
+    private List<ParsedTimerRow> ParseTimersDocument(JsonDocument doc, bool isBear, uint mobId, IReadOnlyList<string> dcs) =>
+        isBear ? ParseBearAllTimers(doc.RootElement, mobId, dcs) : ParseAllSRankTimers(doc.RootElement, mobId, dcs);
 
     public async Task<NarrowRiftBucketSnapshot> FetchNarrowRiftAsync(
-        string dcFilter, bool forceRefresh, CancellationToken token, Action<NarrowRiftBucketSnapshot>? onProgress = null)
+        string dcFilter, bool forceRefresh, CancellationToken token, Action<NarrowRiftBucketSnapshot>? onProgress = null, bool cacheOnly = false)
     {
         var now = _utcNow();
         var dcs = ResolveDcs(dcFilter);
 
         var zoneTask = GetZoneSPointsAsync(NarrowRiftBucketClient.TerritoryId, token);
-        var timersTask = _cache.GetJsonOptionalAsync(AllSRankTimersUrl, forceRefresh, token);
+        var timersTask = FetchTimersBearFirstAsync(forceRefresh, cacheOnly, token);
         await Task.WhenAll(zoneTask, timersTask).ConfigureAwait(false);
 
         var sPts = await zoneTask.ConfigureAwait(false);
-        var (timersDoc, timersCached) = await timersTask.ConfigureAwait(false);
+        var (timersDoc, isBearTimers, timersCached, _, fetchedAt) = await timersTask.ConfigureAwait(false);
         using (timersDoc)
         {
             if (timersDoc == null)
             {
-                return new NarrowRiftBucketSnapshot(now, FormatScope(dcs), false, 41f, sPts,
-                    [], [], [], [], [], [], 0, 0, CountWorlds(dcs), "无法连接到上游计时接口，请检查网络后重试");
+                var msg = cacheOnly
+                    ? "尚未获取数据，请点击右上角「刷新」手动拉取（默认不自动抓取）"
+                    : "无法连接到熊站与雀巢计时接口，请检查网络后重试";
+                return new NarrowRiftBucketSnapshot(now, FormatScope(dcs), cacheOnly, 41f, sPts,
+                    [], [], [], [], [], [], 0, 0, CountWorlds(dcs), msg,
+                    SourceSummary: cacheOnly ? "未获取 · 点「刷新」" : "上游不可用");
             }
 
-            var rows = ParseAllSRankTimers(timersDoc.RootElement, NarrowRiftBucketClient.MobId, dcs);
+            var rows = ParseTimersDocument(timersDoc, isBearTimers, NarrowRiftBucketClient.MobId, dcs);
             var localOverridden = ApplyLocalSKillsToRows(NarrowRiftBucketClient.MobId, rows);
             DetectNewKillsAndInvalidate(NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.HuntKey, rows, localOverridden);
 
@@ -183,12 +241,19 @@ public sealed class NestDirectSpotService : IDisposable
                     targets.Add(r);
             }
 
+            if (cacheOnly)
+            {
+                var cachedGreens = ReadCachedGreensAnyAge(NarrowRiftBucketClient.HuntKey, NarrowRiftBucketClient.TerritoryId, sPts, targets);
+                return BuildNarrowRiftSnapshot(fetchedAt, dcs, sPts, rows, targets.Count, cachedGreens.Greens,
+                    true, cachedGreens.BearHits, cachedGreens.NestHits, 0, pendingKeys: null, pointsLoading: false, nestPaused: false, cacheOnly: true);
+            }
+
             var budget = new ColdBearBudget(_cache);
             Action<Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>>, HashSet<(string WorldName, uint DisplayInstance)>, int, int, int>? progressCb = null;
             if (onProgress != null)
             {
                 progressCb = (partialGreens, pendingKeys, bHits, nHits, ccHits) =>
-                    onProgress(BuildNarrowRiftSnapshot(now, dcs, sPts, rows, targets.Count, partialGreens, false, bHits, nHits, ccHits, pendingKeys, pointsLoading: pendingKeys.Count > 0));
+                    onProgress(BuildNarrowRiftSnapshot(fetchedAt, dcs, sPts, rows, targets.Count, partialGreens, false, bHits, nHits, ccHits, pendingKeys, pointsLoading: pendingKeys.Count > 0, nestPaused: _cache.IsNestPaused));
             }
 
             // Always reuse fresh 25-min Bear/Nest point caches even on manual timer refresh;
@@ -196,8 +261,8 @@ public sealed class NestDirectSpotService : IDisposable
             var (greensByScope, ptsFromCache, bearHits, nestHits, crossCheckHits) = await ComputeGreenPointsDualSourceAsync(
                 NarrowRiftBucketClient.HuntKey, NarrowRiftBucketClient.TerritoryId, sPts, targets, now, forceRefresh: false, budget, token, progressCb).ConfigureAwait(false);
 
-            return BuildNarrowRiftSnapshot(now, dcs, sPts, rows, targets.Count, greensByScope,
-                timersCached && ptsFromCache, bearHits, nestHits, crossCheckHits, pendingKeys: null, pointsLoading: false);
+            return BuildNarrowRiftSnapshot(fetchedAt, dcs, sPts, rows, targets.Count, greensByScope,
+                timersCached && ptsFromCache, bearHits, nestHits, crossCheckHits, pendingKeys: null, pointsLoading: false, nestPaused: _cache.IsNestPaused);
         }
     }
 
@@ -213,7 +278,9 @@ public sealed class NestDirectSpotService : IDisposable
         int nestHits,
         int crossCheckHits,
         IReadOnlySet<(string WorldName, uint DisplayInstance)>? pendingKeys,
-        bool pointsLoading)
+        bool pointsLoading,
+        bool nestPaused = false,
+        bool cacheOnly = false)
     {
         var openStops = new List<RiftBucketStopRow>();
         var multiPt = new List<RiftBucketWorldStatus>();
@@ -336,35 +403,48 @@ public sealed class NestDirectSpotService : IDisposable
             openStops, activePts, multiPt, unmappedOpen, cooling, unknown,
             totalForced, totalOpen, rows.Count,
             WarningNote: null,
-            SourceSummary: FormatSourceSummary(bearHits, nestHits, targetCount, crossCheckHits, pointsLoading, resolvedCount),
+            SourceSummary: FormatSourceSummary(bearHits, nestHits, targetCount, crossCheckHits, pointsLoading, resolvedCount, nestPaused, cacheOnly),
             PendingPointWorlds: pendingOpen,
             PointsLoading: pointsLoading);
     }
 
     public async Task<AfkSpotSnapshot> FetchAfkAsync(
         string dcFilter, bool includeSoon, bool forceRefresh, CancellationToken token,
-        string? activeHuntKey = null, Action<AfkSpotSnapshot>? onProgress = null)
+        string? activeHuntKey = null, Action<AfkSpotSnapshot>? onProgress = null, bool cacheOnly = false)
     {
         var now = _utcNow();
         var dcs = ResolveDcs(dcFilter);
         var soonSpan = includeSoon ? TimeSpan.FromSeconds(AfkSpotClient.SoonWindowSeconds) : TimeSpan.Zero;
 
         var zoneTasks = AfkSpotClient.AfkHunts.ToDictionary(h => h.HuntKey, h => GetZoneSPointsAsync(h.TerritoryId, token));
-        var allTimersTask = _cache.GetJsonOptionalAsync(AllSRankTimersUrl, forceRefresh, token);
+        var allTimersTask = FetchTimersBearFirstAsync(forceRefresh, cacheOnly, token);
 
         await Task.WhenAll(zoneTasks.Values.Cast<Task>().Append(allTimersTask)).ConfigureAwait(false);
 
-        var (allTimersDoc, _) = await allTimersTask.ConfigureAwait(false);
+        var (allTimersDoc, isBearTimers, _, _, fetchedAt) = await allTimersTask.ConfigureAwait(false);
         using (allTimersDoc)
         {
             if (allTimersDoc == null)
-                throw new InvalidOperationException("无法连接到上游计时接口，请检查网络后重试");
+            {
+                if (cacheOnly)
+                {
+                    var emptyBlocks = new List<AfkSpotZoneBlock>(AfkSpotClient.AfkHunts.Count);
+                    foreach (var hunt in AfkSpotClient.AfkHunts)
+                    {
+                        var pts = await zoneTasks[hunt.HuntKey].ConfigureAwait(false);
+                        emptyBlocks.Add(new AfkSpotZoneBlock(hunt, 41f, pts, [], [], 0, 0, 0, [], [], [], false));
+                    }
+                    return new AfkSpotSnapshot(now, FormatScope(dcs), includeSoon, emptyBlocks, [],
+                        "尚未获取数据，请点击右上角「刷新」手动拉取（默认不自动抓取）", "未获取 · 点「刷新」");
+                }
+                throw new InvalidOperationException("无法连接到熊站与雀巢计时接口，请检查网络后重试");
+            }
 
             var parsedByHunt = new Dictionary<string, (AfkHuntDefinition Hunt, IReadOnlyList<AfkSpotPointCoord> SPts, List<ParsedTimerRow> Rows, List<ParsedTimerRow> ActiveRows, List<AfkSpotNearestPreview> Cooling, int ForcedCount, int OpenCount, int SoonCount)>(StringComparer.Ordinal);
             foreach (var hunt in AfkSpotClient.AfkHunts)
             {
                 var sPts = await zoneTasks[hunt.HuntKey].ConfigureAwait(false);
-                var rows = ParseAllSRankTimers(allTimersDoc.RootElement, hunt.MobId, dcs);
+                var rows = ParseTimersDocument(allTimersDoc, isBearTimers, hunt.MobId, dcs);
                 var localOverridden = ApplyLocalSKillsToRows(hunt.MobId, rows);
                 DetectNewKillsAndInvalidate(hunt.MobId, hunt.TerritoryId, hunt.HuntKey, rows, localOverridden);
 
@@ -400,6 +480,33 @@ public sealed class NestDirectSpotService : IDisposable
                 }
             }
 
+            if (cacheOnly)
+            {
+                var blockMap = new Dictionary<string, AfkSpotZoneBlock>(StringComparer.Ordinal);
+                var targetKey = !string.IsNullOrEmpty(activeHuntKey) && parsedByHunt.ContainsKey(activeHuntKey)
+                    ? activeHuntKey
+                    : AfkSpotClient.AfkHunts[0].HuntKey;
+                int bHits = 0, nHits = 0, totalTarget = 0;
+                foreach (var hunt in AfkSpotClient.AfkHunts)
+                {
+                    var d = parsedByHunt[hunt.HuntKey];
+                    var cachedGreens = ReadCachedGreensAnyAge(hunt.HuntKey, hunt.TerritoryId, d.SPts, d.ActiveRows);
+                    if (hunt.HuntKey == targetKey)
+                    {
+                        bHits = cachedGreens.BearHits;
+                        nHits = cachedGreens.NestHits;
+                        totalTarget = d.ActiveRows.Count;
+                    }
+                    var (blk, _) = BuildAfkZoneBlock(d.Hunt, d.SPts, d.ActiveRows, d.Cooling, d.ForcedCount, d.OpenCount, d.SoonCount, now,
+                        cachedGreens.Greens, pendingKeys: null, pointsLoading: false);
+                    blockMap[hunt.HuntKey] = blk;
+                }
+                var orderedBlocks = AfkSpotClient.AfkHunts.Select(h => blockMap[h.HuntKey]).ToList();
+                var cool = orderedBlocks.SelectMany(b => b.CoolingList).OrderBy(x => x.RemainingSec).Take(6).ToList();
+                return new AfkSpotSnapshot(fetchedAt, FormatScope(dcs), includeSoon, orderedBlocks, cool, null,
+                    FormatSourceSummary(bHits, nHits, totalTarget, cacheOnly: true));
+            }
+
             const string? warning = null;
 
             // Progressive active-zone mode: immediately publish timers for all 3 AFK cards,
@@ -427,7 +534,7 @@ public sealed class NestDirectSpotService : IDisposable
                     var orderedBlocks = AfkSpotClient.AfkHunts.Select(h => blockMap[h.HuntKey]).ToList();
                     var cool = orderedBlocks.SelectMany(b => b.CoolingList).OrderBy(x => x.RemainingSec).Take(6).ToList();
                     return new AfkSpotSnapshot(now, FormatScope(dcs), includeSoon, orderedBlocks, cool, warning,
-                        FormatSourceSummary(bearHits, nestHits, activeData.ActiveRows.Count, ccHits, loading, bearHits + nestHits));
+                        FormatSourceSummary(bearHits, nestHits, activeData.ActiveRows.Count, ccHits, loading, bearHits + nestHits, _cache.IsNestPaused));
                 }
 
                 var budget = new ColdBearBudget(_cache);
@@ -477,7 +584,7 @@ public sealed class NestDirectSpotService : IDisposable
 
             nearest.Sort((a, b) => a.RemainingSec.CompareTo(b.RemainingSec));
             return new AfkSpotSnapshot(now, FormatScope(dcs), includeSoon, blocks, nearest.Take(6).ToList(),
-                warning, FormatSourceSummary(totalBear, totalNest, totalTargets, totalCrossCheck));
+                warning, FormatSourceSummary(totalBear, totalNest, totalTargets, totalCrossCheck, nestPaused: _cache.IsNestPaused));
         }
     }
 
@@ -494,7 +601,8 @@ public sealed class NestDirectSpotService : IDisposable
         DateTimeOffset now,
         IReadOnlyDictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> greensByScope,
         IReadOnlySet<(string WorldName, uint DisplayInstance)>? pendingKeys,
-        bool pointsLoading)
+        bool pointsLoading,
+        bool nestPaused = false)
     {
         var zoneCooling = new List<AfkSpotNearestPreview>(baseCooling);
         var worldItems = new List<(AfkSpotWorldEntry Entry, IReadOnlyList<AfkSpotPointCoord> Greens, bool Pending)>();
@@ -598,44 +706,54 @@ public sealed class NestDirectSpotService : IDisposable
     }
 
     public async Task<KirlirgerSnapshot> FetchKirlirgerAsync(
-        string dcFilter, bool forceRefresh, CancellationToken token, Action<KirlirgerSnapshot>? onProgress = null)
+        string dcFilter, bool forceRefresh, CancellationToken token, Action<KirlirgerSnapshot>? onProgress = null, bool cacheOnly = false)
     {
         var now = _utcNow();
         var dcs = ResolveDcs(dcFilter);
         var nextWindows = KirlirgerClient.ScanFogWindows(now, count: 5);
 
         var zoneTask = GetZoneSPointsAsync(KirlirgerClient.TerritoryId, token);
-        var timersTask = _cache.GetJsonOptionalAsync(AllSRankTimersUrl, forceRefresh, token);
+        var timersTask = FetchTimersBearFirstAsync(forceRefresh, cacheOnly, token);
         await Task.WhenAll(zoneTask, timersTask).ConfigureAwait(false);
 
         var sPts = await zoneTask.ConfigureAwait(false);
-        var (timersDoc, _) = await timersTask.ConfigureAwait(false);
+        var (timersDoc, isBearTimers, _, _, fetchedAt) = await timersTask.ConfigureAwait(false);
         using (timersDoc)
         {
             if (timersDoc == null)
             {
+                var msg = cacheOnly
+                    ? "尚未获取数据，请点击右上角「刷新」手动拉取（默认不自动抓取）"
+                    : "无法连接到熊站与雀巢计时接口，请检查网络后重试";
                 return new KirlirgerSnapshot(now, FormatScope(dcs), 0, nextWindows, [], 0, 0, CountWorlds(dcs),
-                    41f, sPts, [], [], "无法连接到上游计时接口，请检查网络后重试", [], [], []);
+                    41f, sPts, [], [], msg, [], [], [], SourceSummary: cacheOnly ? "未获取 · 点「刷新」" : "上游不可用");
             }
 
-            var rows = ParseAllSRankTimers(timersDoc.RootElement, KirlirgerClient.MobId, dcs);
+            var rows = ParseTimersDocument(timersDoc, isBearTimers, KirlirgerClient.MobId, dcs);
             var localOverridden = ApplyLocalSKillsToRows(KirlirgerClient.MobId, rows);
             DetectNewKillsAndInvalidate(KirlirgerClient.MobId, KirlirgerClient.TerritoryId, KirlirgerClient.HuntKey, rows, localOverridden);
 
             var targets = rows.Where(r => r.WindowStart is { } ws && now >= ws && r.AnchorAt.HasValue).ToList();
+            if (cacheOnly)
+            {
+                var cachedGreens = ReadCachedGreensAnyAge(KirlirgerClient.HuntKey, KirlirgerClient.TerritoryId, sPts, targets);
+                return BuildKirlirgerSnapshot(fetchedAt, dcs, nextWindows, sPts, rows, targets.Count, cachedGreens.Greens,
+                    cachedGreens.BearHits, cachedGreens.NestHits, 0, pendingKeys: null, pointsLoading: false, nestPaused: false, cacheOnly: true);
+            }
+
             var budget = new ColdBearBudget(_cache);
             Action<Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>>, HashSet<(string WorldName, uint DisplayInstance)>, int, int, int>? progressCb = null;
             if (onProgress != null)
             {
                 progressCb = (partialGreens, pendingKeys, bHits, nHits, ccHits) =>
-                    onProgress(BuildKirlirgerSnapshot(now, dcs, nextWindows, sPts, rows, targets.Count, partialGreens, bHits, nHits, ccHits, pendingKeys, pendingKeys.Count > 0));
+                    onProgress(BuildKirlirgerSnapshot(fetchedAt, dcs, nextWindows, sPts, rows, targets.Count, partialGreens, bHits, nHits, ccHits, pendingKeys, pendingKeys.Count > 0, _cache.IsNestPaused));
             }
 
             var (greensByScope, _, bearHits, nestHits, crossCheckHits) = await ComputeGreenPointsDualSourceAsync(
                 KirlirgerClient.HuntKey, KirlirgerClient.TerritoryId, sPts, targets, now, forceRefresh: false, budget, token, progressCb).ConfigureAwait(false);
 
-            return BuildKirlirgerSnapshot(now, dcs, nextWindows, sPts, rows, targets.Count, greensByScope,
-                bearHits, nestHits, crossCheckHits, pendingKeys: null, pointsLoading: false);
+            return BuildKirlirgerSnapshot(fetchedAt, dcs, nextWindows, sPts, rows, targets.Count, greensByScope,
+                bearHits, nestHits, crossCheckHits, pendingKeys: null, pointsLoading: false, _cache.IsNestPaused);
         }
     }
 
@@ -651,7 +769,9 @@ public sealed class NestDirectSpotService : IDisposable
         int nestHits,
         int crossCheckHits,
         IReadOnlySet<(string WorldName, uint DisplayInstance)>? pendingKeys,
-        bool pointsLoading)
+        bool pointsLoading,
+        bool nestPaused = false,
+        bool cacheOnly = false)
     {
         var evalAt = nextWindows.Count > 0 && nextWindows[0].Begin > now ? nextWindows[0].Begin : now;
 
@@ -769,7 +889,7 @@ public sealed class NestDirectSpotService : IDisposable
         return new KirlirgerSnapshot(now, FormatScope(dcs), 0, nextWindows, dcBlocks,
             totalForced, totalOpenOrForced, allStatuses.Count,
             41f, sPts, activePts, multiPt, null, cooling, unmappedOpen, unknown,
-            SourceSummary: FormatSourceSummary(bearHits, nestHits, targetCount, crossCheckHits, pointsLoading, bearHits + nestHits),
+            SourceSummary: FormatSourceSummary(bearHits, nestHits, targetCount, crossCheckHits, pointsLoading, bearHits + nestHits, nestPaused, cacheOnly),
             PendingPointWorlds: pendingOpen,
             PointsLoading: pointsLoading);
     }
@@ -1190,11 +1310,21 @@ public sealed class NestDirectSpotService : IDisposable
         return best;
     }
 
-    private static string FormatSourceSummary(int bearHits, int nestHits, int totalTargets, int crossCheckHits = 0, bool pointsLoading = false, int resolvedCount = 0)
+    private static string FormatSourceSummary(int bearHits, int nestHits, int totalTargets, int crossCheckHits = 0, bool pointsLoading = false, int resolvedCount = 0, bool nestPaused = false, bool cacheOnly = false)
     {
         if (pointsLoading && totalTargets > 0)
             return $"后台排点中 {Math.Min(resolvedCount, totalTargets)}/{totalTargets}";
+        if (cacheOnly)
+        {
+            if (totalTargets <= 0) return "本地缓存 · 点「刷新」更新";
+            if (bearHits + nestHits > 0) return $"本地缓存 {bearHits + nestHits}/{totalTargets} · 点「刷新」补齐";
+            return "未拉取排点 · 点「刷新」获取";
+        }
         if (totalTargets <= 0) return "熊站优先 · 25分钟缓存";
+        if (nestPaused && bearHits + nestHits < totalTargets)
+            return bearHits > 0
+                ? $"熊站 {bearHits}/{totalTargets}（雀巢限流退避中）"
+                : "雀巢限流退避中（稍后重试）";
         if (bearHits > 0 && nestHits == 0)
             return crossCheckHits > 0
                 ? $"熊站直连 {bearHits}/{totalTargets}（雀巢合验 {crossCheckHits}）"
@@ -1220,15 +1350,20 @@ public sealed class NestDirectSpotService : IDisposable
         if (sPts.Count == 0 || targets.Count == 0) return (result, true);
 
         var byDc = targets.GroupBy(t => t.DataCenter).ToList();
-        var dcTasks = byDc.Select(async grp =>
+        var allObs = new List<ParsedObservation>(liveObs);
+        var resolvedTargets = new List<ParsedTimerRow>();
+        var liveWorldSet = new HashSet<string>(liveObs.Select(o => o.WorldName), StringComparer.Ordinal);
+        var allFromCache = true;
+
+        // Fetch DCs strictly sequentially so Nest fallback never bursts multiple /history requests into a 429.
+        foreach (var grp in byDc)
         {
+            token.ThrowIfCancellationRequested();
             var dcTargets = grp.Where(t => t.AnchorAt.HasValue).ToList();
-            if (dcTargets.Count == 0)
-                return (Obs: new List<ParsedObservation>(), AllCached: true);
+            if (dcTargets.Count == 0) continue;
 
             var allLabels = dcTargets.Select(t => t.WorldLabel).Where(l => l.Length > 0).Distinct(StringComparer.Ordinal).OrderBy(l => l, StringComparer.Ordinal).ToArray();
-            if (allLabels.Length == 0)
-                return (Obs: new List<ParsedObservation>(), AllCached: true);
+            if (allLabels.Length == 0) continue;
 
             var minAnchorSec = dcTargets.Min(t => t.AnchorAt!.Value.ToUnixTimeSeconds());
             var fromCycleMs = (minAnchorSec / HistoryFromBucketSeconds * HistoryFromBucketSeconds) * 1000L;
@@ -1238,6 +1373,7 @@ public sealed class NestDirectSpotService : IDisposable
             // Reuse fresh DC-level observations so switching DCs or toggling "include 3h" only fetches missing worlds.
             string[] labelsToFetch;
             List<ParsedObservation> seedObs;
+            var cacheHitAll = false;
             if (!forceRefresh)
             {
                 lock (_nestObsLock)
@@ -1248,9 +1384,18 @@ public sealed class NestDirectSpotService : IDisposable
                     {
                         var missing = allLabels.Where(l => !cached.CoveredLabels.Contains(l)).ToArray();
                         if (missing.Length == 0)
-                            return (Obs: new List<ParsedObservation>(cached.Observations), AllCached: true);
-                        labelsToFetch = missing;
-                        seedObs = new List<ParsedObservation>(cached.Observations);
+                        {
+                            allObs.AddRange(cached.Observations);
+                            resolvedTargets.AddRange(dcTargets);
+                            cacheHitAll = true;
+                            labelsToFetch = [];
+                            seedObs = [];
+                        }
+                        else
+                        {
+                            labelsToFetch = missing;
+                            seedObs = new List<ParsedObservation>(cached.Observations);
+                        }
                     }
                     else
                     {
@@ -1265,9 +1410,15 @@ public sealed class NestDirectSpotService : IDisposable
                 seedObs = [];
             }
 
-            var lblStr = string.Join(",", labelsToFetch);
+            if (cacheHitAll) continue;
+
             var collected = new List<ParsedObservation>(seedObs);
             var allCached = true;
+            var b0Ok = false;
+            var aOk = true;
+            var aAnyOk = false;
+            var fetchedObs = new List<ParsedObservation>();
+            var lblStr = string.Join(",", labelsToFetch);
 
             // Step 1: First page of full-cycle Rank-B observations (delta worlds only when partially cached)
             var urlB0 = $"{_baseUrl}/api/hunts/history?all_worlds=1&worlds={lblStr}&type=hunt&territory={territoryId}&rank=B&from={fromCycleMs}&limit={HistoryPageLimit}";
@@ -1276,11 +1427,11 @@ public sealed class NestDirectSpotService : IDisposable
             bool rankBHasMore = false;
             int rankBPage0Count = 0;
             var rankBObs = new List<ParsedObservation>();
-            var fetchedObs = new List<ParsedObservation>();
             using (docB0)
             {
                 if (docB0 != null)
                 {
+                    b0Ok = true;
                     var b0Obs = ParseObservations(docB0.RootElement, territoryId);
                     rankBPage0Count = b0Obs.Count;
                     rankBObs.AddRange(b0Obs);
@@ -1297,32 +1448,40 @@ public sealed class NestDirectSpotService : IDisposable
             ApplyObservationsGoldenRule(sPts, liveObs, workingA);
             ApplyObservationsGoldenRule(sPts, rankBObs, workingA);
 
-            for (int page = 0; page < MaxRankAPagesPerDc; page++)
+            if (!b0Ok && _cache.IsNestPaused)
             {
-                var unresolved = dcTargets
-                    .Where(t => workingA[(t.WorldName, t.DisplayInstance)].Excluded.Count < sPts.Count - 1)
-                    .ToList();
-                if (unresolved.Count == 0)
-                    break;
-
-                var offset = page * HistoryPageLimit;
-                var urlA = $"{_baseUrl}/api/hunts/history?all_worlds=1&worlds={lblStr}&type=hunt&territory={territoryId}&rank=A&from={fromCycleMs}&limit={HistoryPageLimit}&offset={offset}";
-                var (docA, cachedA) = await _cache.GetJsonOptionalAsync(urlA, forceRefresh, token).ConfigureAwait(false);
-                allCached &= cachedA;
-                if (docA == null) break;
-
-                bool hasMore;
-                int count;
-                using (docA)
+                aOk = false;
+            }
+            else
+            {
+                for (int page = 0; page < MaxRankAPagesPerDc; page++)
                 {
-                    var pageObs = ParseObservations(docA.RootElement, territoryId);
-                    count = pageObs.Count;
-                    fetchedObs.AddRange(pageObs);
-                    collected.AddRange(pageObs);
-                    ApplyObservationsGoldenRule(sPts, pageObs, workingA);
-                    hasMore = docA.RootElement.TryGetProperty("hasMore", out var hm) && hm.ValueKind == JsonValueKind.True;
+                    var unresolved = dcTargets
+                        .Where(t => workingA[(t.WorldName, t.DisplayInstance)].Excluded.Count < sPts.Count - 1)
+                        .ToList();
+                    if (unresolved.Count == 0)
+                        break;
+
+                    var offset = page * HistoryPageLimit;
+                    var urlA = $"{_baseUrl}/api/hunts/history?all_worlds=1&worlds={lblStr}&type=hunt&territory={territoryId}&rank=A&from={fromCycleMs}&limit={HistoryPageLimit}&offset={offset}";
+                    var (docA, cachedA) = await _cache.GetJsonOptionalAsync(urlA, forceRefresh, token).ConfigureAwait(false);
+                    allCached &= cachedA;
+                    if (docA == null) { aOk = false; break; }
+
+                    bool hasMore;
+                    int count;
+                    using (docA)
+                    {
+                        aAnyOk = true;
+                        var pageObs = ParseObservations(docA.RootElement, territoryId);
+                        count = pageObs.Count;
+                        fetchedObs.AddRange(pageObs);
+                        collected.AddRange(pageObs);
+                        ApplyObservationsGoldenRule(sPts, pageObs, workingA);
+                        hasMore = docA.RootElement.TryGetProperty("hasMore", out var hm) && hm.ValueKind == JsonValueKind.True;
+                    }
+                    if (!hasMore || count < HistoryPageLimit) break;
                 }
-                if (!hasMore || count < HistoryPageLimit) break;
             }
 
             // Combine all fetched Rank-A + Rank-B observations (extra Rank-B pages disabled by MaxExtraRankBPagesPerDc = 0).
@@ -1332,7 +1491,7 @@ public sealed class NestDirectSpotService : IDisposable
             ApplyObservationsGoldenRule(sPts, liveObs, working);
             ApplyObservationsGoldenRule(sPts, collected.OrderByDescending(o => o.TimestampMs).ToList(), working);
 
-            if (MaxExtraRankBPagesPerDc > 0 && rankBHasMore && rankBPage0Count >= HistoryPageLimit)
+            if (MaxExtraRankBPagesPerDc > 0 && rankBHasMore && rankBPage0Count >= HistoryPageLimit && !_cache.IsNestPaused)
             {
                 var bOffset = HistoryPageLimit;
                 for (int extra = 0; extra < MaxExtraRankBPagesPerDc; extra++)
@@ -1363,7 +1522,9 @@ public sealed class NestDirectSpotService : IDisposable
                 }
             }
 
-            if (fetchedObs.Count > 0 || !allCached)
+            // Only mark labels as covered when EVERY requested page succeeded.
+            // A failed 429/timeout/5xx response must NEVER poison the 25-min cache with empty results.
+            if (b0Ok && aOk)
             {
                 lock (_nestObsLock)
                 {
@@ -1377,22 +1538,41 @@ public sealed class NestDirectSpotService : IDisposable
                     entry.Observations.AddRange(fetchedObs);
                 }
             }
+            else if (fetchedObs.Count > 0)
+            {
+                lock (_nestObsLock)
+                {
+                    if (!_nestObsCache.TryGetValue(cacheKey, out var entry) ||
+                        now < entry.FetchedAt || now - entry.FetchedAt >= NestObsCacheTtl || fromCycleMs < entry.FromCycleMs)
+                    {
+                        entry = new NestObsCacheEntry { FetchedAt = now, FromCycleMs = fromCycleMs };
+                        _nestObsCache[cacheKey] = entry;
+                    }
+                    entry.Observations.AddRange(fetchedObs);
+                }
+            }
 
-            return (Obs: collected, AllCached: allCached);
-        }).ToArray();
+            allObs.AddRange(collected);
+            allFromCache &= allCached;
 
-        var dcResults = await Task.WhenAll(dcTasks).ConfigureAwait(false);
-        var allObs = new List<ParsedObservation>(liveObs);
-        var allFromCache = true;
-        foreach (var r in dcResults)
-        {
-            allObs.AddRange(r.Obs);
-            allFromCache &= r.AllCached;
+            if (b0Ok || aAnyOk || seedObs.Count > 0)
+            {
+                resolvedTargets.AddRange(dcTargets);
+            }
+            else
+            {
+                foreach (var t in dcTargets)
+                    if (liveWorldSet.Contains(t.WorldName))
+                        resolvedTargets.Add(t);
+            }
         }
 
-        var computed = ResolveGreensLocally(sPts, targets, allObs);
-        foreach (var kv in computed)
-            result[kv.Key] = kv.Value;
+        if (resolvedTargets.Count > 0)
+        {
+            var computed = ResolveGreensLocally(sPts, resolvedTargets, allObs);
+            foreach (var kv in computed)
+                result[kv.Key] = kv.Value;
+        }
 
         return (result, allFromCache);
     }
@@ -1483,6 +1663,162 @@ public sealed class NestDirectSpotService : IDisposable
                 list.Add(new AfkSpotPointCoord(id++, MathF.Round(x, 2), MathF.Round(y, 2)));
         }
         return list;
+    }
+
+    private (Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> Greens, int BearHits, int NestHits)
+        ReadCachedGreensAnyAge(string huntKey, uint territoryId, IReadOnlyList<AfkSpotPointCoord> sPts, IReadOnlyList<ParsedTimerRow> targets)
+    {
+        var greens = new Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>>();
+        var bearHits = 0;
+        var nestHits = 0;
+        if (sPts.Count == 0 || targets.Count == 0) return (greens, 0, 0);
+
+        var remaining = new List<ParsedTimerRow>();
+        foreach (var t in targets)
+        {
+            var foundBear = false;
+            if (!string.IsNullOrEmpty(_bearHuntMapUrl))
+            {
+                var bearHunt = t.DisplayInstance > 0
+                    ? $"{huntKey} {t.DisplayInstance.ToString(CultureInfo.InvariantCulture)}"
+                    : huntKey;
+                var cacheKey = BucketFeedCache.BuildBearCacheKey(_bearHuntMapUrl, bearHunt, t.WorldName);
+                if (_cache.TryGetCachedJsonAnyAge(cacheKey, out var doc, out _))
+                {
+                    using (doc)
+                    {
+                        var aligned = doc != null ? ParseAndAlignBearSpawnPoints(doc.RootElement, sPts) : null;
+                        if (aligned is { Count: > 0 })
+                        {
+                            greens[(t.WorldName, t.DisplayInstance)] = aligned;
+                            bearHits++;
+                            foundBear = true;
+                        }
+                    }
+                }
+            }
+            if (!foundBear) remaining.Add(t);
+        }
+
+        if (remaining.Count > 0)
+        {
+            var obs = new List<ParsedObservation>(_cache.ReadLocalObservations(territoryId));
+            var coveredTargets = new List<ParsedTimerRow>();
+            lock (_nestObsLock)
+            {
+                foreach (var t in remaining)
+                {
+                    if (_nestObsCache.TryGetValue((territoryId, t.DataCenter), out var entry) &&
+                        (entry.CoveredLabels.Contains(t.WorldLabel) || obs.Any(o => o.WorldName == t.WorldName)))
+                    {
+                        obs.AddRange(entry.Observations);
+                        coveredTargets.Add(t);
+                    }
+                }
+            }
+            if (coveredTargets.Count > 0)
+            {
+                var computed = ResolveGreensLocally(sPts, coveredTargets, obs);
+                foreach (var kv in computed)
+                {
+                    if (kv.Value.Count > 0)
+                    {
+                        greens[kv.Key] = kv.Value;
+                        nestHits++;
+                    }
+                }
+            }
+        }
+        return (greens, bearHits, nestHits);
+    }
+
+    public static List<ParsedTimerRow> ParseBearAllTimers(JsonElement root, uint mobId, IReadOnlyList<string> dcs)
+    {
+        if (!MobIdToBearName.TryGetValue(mobId, out var expectedName)) return [];
+        var dcSet = dcs.ToHashSet(StringComparer.Ordinal);
+        var rows = new List<ParsedTimerRow>();
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("timers", out var timers) || timers.ValueKind != JsonValueKind.Array)
+            return rows;
+
+        var grouped = new Dictionary<string, List<(uint RawInst, DateTimeOffset? AnchorAt, bool Maint, bool Missing)>>(StringComparer.Ordinal);
+        foreach (var tm in timers.EnumerateArray())
+        {
+            if (tm.ValueKind != JsonValueKind.Object) continue;
+            var worldName = ReadString(tm, "worldName");
+            if (string.IsNullOrEmpty(worldName)) continue;
+            var dc = CnWorldCatalog.ResolveDataCenter(worldName);
+            if (!dcSet.Contains(dc)) continue;
+
+            var huntName = ReadString(tm, "huntName");
+            var huntKey = ReadString(tm, "huntKey");
+            if (!TryMatchBearHunt(huntKey.Length > 0 ? huntKey : huntName, expectedName, out var inst) &&
+                !TryMatchBearHunt(huntName, expectedName, out inst))
+                continue;
+
+            var isMaint = tm.TryGetProperty("isMaint", out var mEl) && mEl.ValueKind == JsonValueKind.True;
+            var missing = tm.TryGetProperty("missingCounter", out var mcEl) && mcEl.ValueKind == JsonValueKind.Number &&
+                          mcEl.TryGetDecimal(out var mc) && mc != 0m;
+            DateTimeOffset? anchor = null;
+            if (!missing && tm.TryGetProperty("lastDeathTime", out var dEl) && dEl.ValueKind == JsonValueKind.Number &&
+                dEl.TryGetDecimal(out var sec) && sec > 0m)
+            {
+                var ms = (long)decimal.Truncate(sec * 1000m);
+                anchor = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+            }
+
+            if (!grouped.TryGetValue(worldName, out var list))
+                grouped[worldName] = list = new();
+            list.Add((inst, anchor, isMaint, missing));
+        }
+
+        foreach (var dc in dcs)
+        {
+            if (!AfkSpotClient.DcWorlds.TryGetValue(dc, out var dcWorlds)) continue;
+            foreach (var worldName in dcWorlds)
+            {
+                var label = WorldToNestLabel.TryGetValue(worldName, out var lbl) ? lbl : "";
+                if (!grouped.TryGetValue(worldName, out var list) || list.Count == 0)
+                {
+                    rows.Add(new(dc, worldName, label, 0u, 0u, null, null, null, false, "unknown", null));
+                    continue;
+                }
+                var multiInst = list.Count > 1 || list.Any(x => x.RawInst > 0);
+                foreach (var item in list)
+                {
+                    var displayInst = multiInst ? Math.Clamp(item.RawInst == 0 ? 1u : item.RawInst, 1u, 9u) : 0u;
+                    if (item.AnchorAt is not { } anchor)
+                    {
+                        rows.Add(new(dc, worldName, label, displayInst, item.RawInst, null, null, null, item.Maint, "unknown", null));
+                        continue;
+                    }
+                    var minH = item.Maint ? 50.4 : 84.0;
+                    var maxH = item.Maint ? 79.2 : 132.0;
+                    rows.Add(new(dc, worldName, label, displayInst, item.RawInst, anchor,
+                        anchor.AddHours(minH), anchor.AddHours(maxH), item.Maint, "bear", null));
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static bool TryMatchBearHunt(string raw, string expectedBase, out uint instance)
+    {
+        instance = 0;
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0) return false;
+        if (string.Equals(trimmed, expectedBase, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (trimmed.Length >= expectedBase.Length + 2 &&
+            trimmed.StartsWith(expectedBase, StringComparison.OrdinalIgnoreCase) &&
+            trimmed[expectedBase.Length] == ' ' &&
+            trimmed[^1] is >= '1' and <= '9' &&
+            trimmed.AsSpan(expectedBase.Length).Trim().Length == 1)
+        {
+            instance = (uint)(trimmed[^1] - '0');
+            return true;
+        }
+        return false;
     }
 
     public static List<ParsedTimerRow> ParseAllSRankTimers(JsonElement root, uint mobId, IReadOnlyList<string> dcs)

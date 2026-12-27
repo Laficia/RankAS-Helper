@@ -85,17 +85,11 @@ internal sealed partial class NarrowRiftUI
         var activeHunt = !_afkAutoPickedZone && _afkSelectedHuntKey != KirlirgerHuntKey
             ? NestDirectSpotService.AutoBestHuntKey
             : (_afkSelectedHuntKey == KirlirgerHuntKey ? "Ihnuxokiy" : _afkSelectedHuntKey);
-        if (_afkSnapshot == null || DateTimeOffset.UtcNow - _afkSnapshot.FetchedAt >= AfkAutoRefreshInterval)
-        {
-            RequestAfkFetch(forceRefresh: false, activeHuntKey: activeHunt);
-        }
-        else if (!_afkPointsFetchedKeys.Contains(activeHunt))
-        {
-            RequestAfkFetch(forceRefresh: false, activeHuntKey: activeHunt);
-        }
+        if (_afkSnapshot == null)
+            RequestAfkFetch(forceRefresh: false, activeHuntKey: activeHunt, cacheOnly: true);
     }
 
-    private void RequestAfkFetch(bool forceRefresh = false, string? activeHuntKey = null)
+    private void RequestAfkFetch(bool forceRefresh = false, string? activeHuntKey = null, bool cacheOnly = false)
     {
         CancelAfkRequest();
         _afkCts = new CancellationTokenSource();
@@ -109,11 +103,13 @@ internal sealed partial class NarrowRiftUI
         _afkReqHuntKey = targetHunt;
         var gen = Interlocked.Increment(ref _afkReqGen);
         PrepareLocalSonarSnapshot?.Invoke();
-        _afkTask = Task.Run(() => afkClient.FetchProgressiveAsync(dc, soon, forceRefresh, targetHunt, snap =>
-        {
-            if (Volatile.Read(ref _afkReqGen) == gen && !token.IsCancellationRequested)
-                Interlocked.Exchange(ref _afkPendingSnapshot, snap);
-        }, token), token);
+        _afkTask = Task.Run(() => cacheOnly
+            ? afkClient.FetchCachedOnlyAsync(dc, soon, targetHunt, token)
+            : afkClient.FetchProgressiveAsync(dc, soon, forceRefresh, targetHunt, snap =>
+            {
+                if (Volatile.Read(ref _afkReqGen) == gen && !token.IsCancellationRequested)
+                    Interlocked.Exchange(ref _afkPendingSnapshot, snap);
+            }, token), token);
     }
 
     private void CancelAfkRequest()
@@ -190,7 +186,7 @@ internal sealed partial class NarrowRiftUI
             if (isFinal && _afkReqHuntKey == NestDirectSpotService.AutoBestHuntKey && bestKey != KirlirgerHuntKey)
                 _afkPointsFetchedKeys.Add(bestKey);
             else if (isFinal && bestKey != KirlirgerHuntKey && !_afkPointsFetchedKeys.Contains(bestKey) && _afkTask == null)
-                RequestAfkFetch(forceRefresh: false, activeHuntKey: bestKey);
+                RequestAfkFetch(forceRefresh: false, activeHuntKey: bestKey, cacheOnly: true);
         }
         foreach (var b in snap.Blocks)
             SyncAfkOrderForHunt(b.Hunt.HuntKey);
@@ -531,7 +527,7 @@ internal sealed partial class NarrowRiftUI
                 config.AfkSpotIncludeSoon = includeSoon;
                 config.Save();
                 _afkPointsFetchedKeys.Clear();
-                RequestAfkFetch(forceRefresh: false, activeHuntKey: _afkSelectedHuntKey);
+                RequestAfkFetch(forceRefresh: false, activeHuntKey: _afkSelectedHuntKey, cacheOnly: true);
             }
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("勾选后，3 小时内即将进闸且已排点的服也加入列表");
@@ -560,8 +556,8 @@ internal sealed partial class NarrowRiftUI
         {
             var src = isKirl ? _kirlSnapshot?.SourceSummary : _afkSnapshot?.SourceSummary;
             ImGui.SetTooltip(cooldown > 0
-                ? $"刚刚已同步，{FormatCooldownLong(cooldown)}后可再次手动刷新（25 分钟共享缓存，抓到死亡才清除）"
-                : $"先秒出计时列表，再于后台温和补齐当前地图绿点；25 分钟共享缓存，抓到死亡才清除{(!string.IsNullOrEmpty(src) ? $"\n本次来源：{src}" : "")}");
+                ? $"刚刚已同步，{FormatCooldownLong(cooldown)}后可再次手动刷新（不点不抓；25 分钟缓存、单点锁定 2 小时缓存）"
+                : $"手动点击才抓取（先熊站、失败再雀巢；计时共用 1 次请求，排点只查当前页当前大区；25 分钟缓存、单点 2 小时缓存）{(!string.IsNullOrEmpty(src) ? $"\n本次来源：{src}" : "")}");
         }
 
         if (stamp.Length > 0)
@@ -650,12 +646,12 @@ internal sealed partial class NarrowRiftUI
         if (_afkSelectedHuntKey == KirlirgerHuntKey)
         {
             _afkSnapshot = null;
-            RequestKirlirgerFetch();
+            RequestKirlirgerFetch(forceRefresh: false, cacheOnly: true);
         }
         else
         {
             _kirlSnapshot = null;
-            RequestAfkFetch(forceRefresh: false, activeHuntKey: _afkSelectedHuntKey);
+            RequestAfkFetch(forceRefresh: false, activeHuntKey: _afkSelectedHuntKey, cacheOnly: true);
         }
     }
 
@@ -706,7 +702,7 @@ internal sealed partial class NarrowRiftUI
                 }
                 else if (!_afkPointsFetchedKeys.Contains(sp.HuntKey) && (_afkTask == null || _afkReqHuntKey != sp.HuntKey))
                 {
-                    RequestAfkFetch(forceRefresh: false, activeHuntKey: sp.HuntKey);
+                    RequestAfkFetch(forceRefresh: false, activeHuntKey: sp.HuntKey, cacheOnly: true);
                 }
             }
             if (ImGui.IsItemHovered())

@@ -13,12 +13,14 @@ namespace HuntHelper.Managers;
 internal sealed class EorzeaChatClock : IDisposable
 {
     private readonly IChatGui chat;
+    private readonly Func<bool> _annotateLocalTimeEnabled;
     private SeString? _lastAnnouncement;
     internal event Action<int>? PublicEtAnnounced;
 
-    internal EorzeaChatClock(IChatGui chat)
+    internal EorzeaChatClock(IChatGui chat, Func<bool>? annotateLocalTimeEnabled = null)
     {
         this.chat = chat;
+        _annotateLocalTimeEnabled = annotateLocalTimeEnabled ?? (() => true);
         chat.CheckMessageHandled += Annotate;
     }
 
@@ -27,7 +29,8 @@ internal sealed class EorzeaChatClock : IDisposable
         // Echo also lets a player try /echo ET12：00 privately.
         if (message.IsHandled || (message.LogKind != XivChatType.Echo && !IsPlayerChat(message.LogKind))) return;
         var text = message.OriginalMessage.ToDalamudString().TextValue;
-        AnnotateLocalTime(message, text);
+        if (_annotateLocalTimeEnabled())
+            AnnotateLocalTime(message, text);
         if (PublicEtAnnounced != null && message.LogKind is XivChatType.Say or XivChatType.Shout or XivChatType.Yell &&
             EorzeaChatTime.TryReadPublicAnnouncement(text, out var minute) && !ReferenceEquals(message.Message, _lastAnnouncement) &&
             IsPlayerSender(message))

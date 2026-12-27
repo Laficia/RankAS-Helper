@@ -30,19 +30,23 @@ public sealed class BucketFeedCache : IDisposable
 {
     public static readonly string DefaultUserAgent = BuildUserAgent();
     public static readonly TimeSpan DefaultTtl = TimeSpan.FromMinutes(25);
+    public static readonly TimeSpan SinglePointBearTtl = TimeSpan.FromHours(2);
     public static readonly TimeSpan ManualRefreshMinInterval = TimeSpan.FromMinutes(5);
-    public static readonly TimeSpan DefaultBearPacingDelay = TimeSpan.FromMilliseconds(1000);
-    public static readonly TimeSpan DefaultNestPacingDelay = TimeSpan.FromMilliseconds(800);
-    private const int MaxConcurrentNestRequests = 2;
+    public static readonly TimeSpan DefaultBearPacingDelay = TimeSpan.FromMilliseconds(1500);
+    public static readonly TimeSpan DefaultNestPacingDelay = TimeSpan.FromMilliseconds(1500);
+    public const string DefaultBearTrackerRoot = "https://tracker.beartoolkit.com/";
+    private const int MaxConcurrentNestRequests = 1;
     private const int MaxConcurrentBearRequests = 1;
-    private const int BearPoliteReserveRemaining = 6; // Keep >=30% of Bear's 20/min budget untouched
+    private const int BearPoliteReserveRemaining = 8; // Keep >=40% of Bear's 20/min budget untouched
     private static readonly TimeSpan NestRequestTimeout = TimeSpan.FromSeconds(8);
-    private static readonly TimeSpan BearRequestTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan BearRequestTimeout = TimeSpan.FromSeconds(8);
     private const int BearNetworkFailurePauseSeconds = 30;
     private const int NestNetworkFailurePauseSeconds = 30;
     private const int SharedBearColdMaxTokens = 6;
     private static readonly TimeSpan SharedBearColdRefillInterval = TimeSpan.FromSeconds(15);
     private const string SharedTimersDiskNeedle = "/api/hunts/timers?tracker=1&all_worlds=1&rank=S";
+    private const string BearTimersDiskPrefix = "bear-timers|";
+    private const string BearHuntMapDiskPrefix = "bear|";
 
     private static string BuildUserAgent()
     {
@@ -56,12 +60,13 @@ public sealed class BucketFeedCache : IDisposable
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    private sealed record Entry(byte[] Bytes, DateTimeOffset FetchedAt);
-    private sealed record BearFetchOutcome(byte[]? Bytes, bool RateLimited);
+    private sealed record Entry(byte[] Bytes, DateTimeOffset FetchedAt, bool IsSinglePoint = false);
+    private sealed record BearFetchOutcome(byte[]? Bytes, bool RateLimited, bool IsSinglePoint = false);
     private sealed record PersistedCache(Dictionary<string, PersistedEntry> Entries);
     private sealed record PersistedEntry(string Base64Bytes, long FetchedAtUnixMs);
 
     private readonly HttpClient _http;
+    private readonly CookieContainer _bearCookies = new();
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _ttl;
     private readonly TimeSpan _minManualInterval;
@@ -80,6 +85,7 @@ public sealed class BucketFeedCache : IDisposable
     private readonly object _bearRateLock = new();
     private readonly object _nestRateLock = new();
     private readonly object _diskLock = new();
+    private string? _bearCsrfToken;
     private DateTimeOffset _bearPausedUntil = DateTimeOffset.MinValue;
     private DateTimeOffset _nextBearSlotUtc = DateTimeOffset.MinValue;
     private double _bearColdTokens = SharedBearColdMaxTokens;
@@ -173,7 +179,13 @@ public sealed class BucketFeedCache : IDisposable
         _bearPacingDelay = bearPacingDelay ?? (handler != null ? TimeSpan.Zero : DefaultBearPacingDelay);
         _nestPacingDelay = nestPacingDelay ?? (handler != null ? TimeSpan.Zero : DefaultNestPacingDelay);
         _diskCachePath = string.IsNullOrWhiteSpace(diskCachePath) ? null : diskCachePath;
-        _http = new HttpClient(handler ?? new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All })
+        _http = new HttpClient(handler ?? new HttpClientHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All,
+            UseCookies = true,
+            CookieContainer = _bearCookies,
+            AllowAutoRedirect = false,
+        })
         {
             Timeout = TimeSpan.FromSeconds(15),
             MaxResponseContentBufferSize = 8 * 1024 * 1024,
@@ -371,13 +383,25 @@ public sealed class BucketFeedCache : IDisposable
         doc = null;
         if (!_entries.TryGetValue(key, out var cached)) return false;
         var age = _utcNow() - cached.FetchedAt;
-        var effectiveTtl = ttlOverride ?? _ttl;
+        var effectiveTtl = cached.IsSinglePoint ? SinglePointBearTtl : (ttlOverride ?? _ttl);
         if (age >= TimeSpan.Zero && (age < effectiveTtl && !forceRefresh || forceRefresh && age < _minManualInterval))
         {
             doc = TryParse(cached.Bytes);
             return doc != null;
         }
         return false;
+    }
+
+    /// <summary>Reads any cached JSON (even older than TTL) without making any HTTP request.</summary>
+    public bool TryGetCachedJsonAnyAge(string key, out JsonDocument? doc, out DateTimeOffset fetchedAt)
+    {
+        doc = null;
+        fetchedAt = DateTimeOffset.MinValue;
+        if (!_entries.TryGetValue(key, out var cached)) return false;
+        doc = TryParse(cached.Bytes);
+        if (doc == null) return false;
+        fetchedAt = cached.FetchedAt;
+        return true;
     }
 
     public async Task<(JsonDocument? Doc, bool FromCache)> GetJsonOptionalAsync(
@@ -613,11 +637,199 @@ public sealed class BucketFeedCache : IDisposable
         var cacheKey = BuildBearCacheKey(endpointUrl, huntName, worldName);
         if (!_entries.TryGetValue(cacheKey, out var cached)) return false;
         var age = _utcNow() - cached.FetchedAt;
-        return age >= TimeSpan.Zero && (age < _ttl && !forceRefresh || forceRefresh && age < _minManualInterval);
+        var effectiveTtl = cached.IsSinglePoint ? SinglePointBearTtl : _ttl;
+        return age >= TimeSpan.Zero && (age < effectiveTtl && !forceRefresh || forceRefresh && age < _minManualInterval);
     }
 
     public static string BuildBearCacheKey(string endpointUrl, string huntName, string worldName) =>
         $"bear|{endpointUrl}|{huntName}|{worldName}";
+
+    public static string BuildBearTimersCacheKey(string trackerRootUrl) =>
+        $"{BearTimersDiskPrefix}{trackerRootUrl.TrimEnd('/')}";
+
+    private static bool IsPersistableKey(string key) =>
+        key.Contains(SharedTimersDiskNeedle, StringComparison.OrdinalIgnoreCase) ||
+        key.StartsWith(BearTimersDiskPrefix, StringComparison.Ordinal) ||
+        key.StartsWith(BearHuntMapDiskPrefix, StringComparison.Ordinal);
+
+    private static bool DetectSingleBearPoint(byte[] bytes)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(bytes);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("spawnPoints", out var arr) ||
+                arr.ValueKind != JsonValueKind.Array)
+                return false;
+            var openCount = 0;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                if (item.TryGetProperty("state", out var st) && st.ValueKind == JsonValueKind.True) continue;
+                openCount++;
+                if (openCount > 1) return false;
+            }
+            return openCount == 1;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Batch-fetches Bear Tracker /api/lastDeathTimers for all requested worlds in ONE POST.
+    /// Shares the 1-concurrent gate, 1.5s pacing delay, CSRF session, circuit-breaker, and 25-min disk cache.
+    /// </summary>
+    public async Task<BearHuntMapFetchResult> PostBearLastDeathTimersAsync(
+        string trackerRootUrl, IReadOnlyCollection<string> worldNames, bool forceRefresh, CancellationToken token)
+    {
+        var cacheKey = BuildBearTimersCacheKey(trackerRootUrl);
+        if (TryGetCachedJson(cacheKey, forceRefresh, out var hit))
+            return new(hit, FromCache: true, RateLimited: false);
+
+        if (IsBearPaused)
+        {
+            if (_entries.TryGetValue(cacheKey, out var stalePaused))
+                return new(TryParse(stalePaused.Bytes), FromCache: true, RateLimited: true);
+            return new(null, FromCache: false, RateLimited: true);
+        }
+
+        var worlds = worldNames.Where(w => !string.IsNullOrWhiteSpace(w)).Distinct(StringComparer.Ordinal).Take(40).ToArray();
+        if (worlds.Length == 0) return new(null, FromCache: false, RateLimited: false);
+
+        var entry = _inflightBear.GetOrAdd(cacheKey, k =>
+        {
+            Lazy<Task<BearFetchOutcome>>? created = null;
+            created = new Lazy<Task<BearFetchOutcome>>(() => FetchBearTimersCoreAsync(trackerRootUrl, k, worlds, created!), LazyThreadSafetyMode.ExecutionAndPublication);
+            return created;
+        });
+        BearFetchOutcome outcome;
+        try
+        {
+            outcome = await entry.Value.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch { outcome = new(null, false); }
+
+        if (outcome.Bytes != null)
+            return new(TryParse(outcome.Bytes), FromCache: false, RateLimited: outcome.RateLimited);
+        if (_entries.TryGetValue(cacheKey, out var stale))
+            return new(TryParse(stale.Bytes), FromCache: true, RateLimited: outcome.RateLimited);
+        return new(null, FromCache: false, RateLimited: outcome.RateLimited);
+    }
+
+    private async Task<BearFetchOutcome> FetchBearTimersCoreAsync(
+        string trackerRootUrl, string cacheKey, string[] worlds, Lazy<Task<BearFetchOutcome>> owner)
+    {
+        var acquired = false;
+        var startEpoch = ReadKeyEpoch(cacheKey);
+        var rootUri = new Uri(trackerRootUrl.TrimEnd('/') + "/");
+        try
+        {
+            await _bearGate.WaitAsync().ConfigureAwait(false);
+            acquired = true;
+            if (IsBearPaused) return new(null, RateLimited: true);
+            await WaitBearPacingSlotAsync().ConfigureAwait(false);
+            if (IsBearPaused) return new(null, RateLimited: true);
+
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                if (_bearCsrfToken == null)
+                {
+                    using var pageCts = new CancellationTokenSource(BearRequestTimeout);
+                    using var page = await _http.GetAsync(rootUri, pageCts.Token).ConfigureAwait(false);
+                    UpdateBearRateLimitBudget(page);
+                    if (page.StatusCode == HttpStatusCode.TooManyRequests || (int)page.StatusCode >= 500)
+                    {
+                        PauseBearFor(ReadRetrySeconds(page, page.StatusCode == HttpStatusCode.TooManyRequests ? 60 : 30));
+                        return new(null, RateLimited: true);
+                    }
+                    if (!page.IsSuccessStatusCode) return new(null, RateLimited: false);
+                    var html = await page.Content.ReadAsStringAsync(pageCts.Token).ConfigureAwait(false);
+                    var m = System.Text.RegularExpressions.Regex.Match(
+                        html,
+                        """<input\b(?=[^>]*\bname\s*=\s*["']csrfmiddlewaretoken["'])(?=[^>]*\bvalue\s*=\s*["']([^"']+)["'])[^>]*>""",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+                    if (!m.Success) return new(null, RateLimited: false);
+                    _bearCsrfToken = WebUtility.HtmlDecode(m.Groups[1].Value);
+                    await WaitBearPacingSlotAsync().ConfigureAwait(false);
+                }
+
+                using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(rootUri, "api/lastDeathTimers"));
+                req.Headers.Referrer = new Uri(rootUri, "srank");
+                req.Headers.Add("X-CSRFToken", _bearCsrfToken);
+                req.Content = new StringContent(
+                    JsonSerializer.Serialize(new { QueryDeathTimers = worlds, RankType = "sRank" }, BearJsonOptions),
+                    Encoding.UTF8, "application/json");
+                using var timeoutCts = new CancellationTokenSource(BearRequestTimeout);
+                using var resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+                UpdateBearRateLimitBudget(resp);
+
+                if (resp.StatusCode == HttpStatusCode.Forbidden && attempt == 0)
+                {
+                    _bearCsrfToken = null;
+                    continue;
+                }
+                if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    PauseBearFor(ReadRetrySeconds(resp, 60));
+                    return new(null, RateLimited: true);
+                }
+                if ((int)resp.StatusCode >= 500)
+                {
+                    PauseBearFor(ReadRetrySeconds(resp, 30));
+                    return new(null, RateLimited: true);
+                }
+                if (!resp.IsSuccessStatusCode) return new(null, RateLimited: false);
+
+                var bytes = await resp.Content.ReadAsByteArrayAsync(timeoutCts.Token).ConfigureAwait(false);
+                if (bytes.Length == 0) return new(null, RateLimited: false);
+                using (JsonDocument.Parse(bytes)) { }
+                if (ReadKeyEpoch(cacheKey) == startEpoch)
+                {
+                    _entries[cacheKey] = new Entry(bytes, _utcNow());
+                    PersistIfEligible(cacheKey);
+                }
+                return new(bytes, RateLimited: false);
+            }
+            return new(null, RateLimited: false);
+        }
+        catch (OperationCanceledException) when (!_disposed)
+        {
+            PauseBearFor(BearNetworkFailurePauseSeconds);
+            return new(null, RateLimited: false);
+        }
+        catch (HttpRequestException) when (!_disposed)
+        {
+            PauseBearFor(BearNetworkFailurePauseSeconds);
+            return new(null, RateLimited: false);
+        }
+        catch { return new(null, RateLimited: false); }
+        finally
+        {
+            if (acquired) { try { _bearGate.Release(); } catch (ObjectDisposedException) { } }
+            _inflightBear.TryRemove(new System.Collections.Generic.KeyValuePair<string, Lazy<Task<BearFetchOutcome>>>(cacheKey, owner));
+        }
+    }
+
+    private async Task WaitBearPacingSlotAsync(CancellationToken token = default)
+    {
+        if (_bearPacingDelay <= TimeSpan.Zero) return;
+        TimeSpan wait = TimeSpan.Zero;
+        lock (_bearRateLock)
+        {
+            var now = _utcNow();
+            if (_nextBearSlotUtc > now)
+            {
+                wait = _nextBearSlotUtc - now;
+                _nextBearSlotUtc = _nextBearSlotUtc + _bearPacingDelay;
+            }
+            else
+            {
+                _nextBearSlotUtc = now + _bearPacingDelay;
+            }
+        }
+        if (wait > TimeSpan.Zero)
+            await Task.Delay(wait, token).ConfigureAwait(false);
+    }
 
     private async Task<byte[]?> FetchBytesCoreAsync(string url, Lazy<Task<byte[]?>> owner)
     {
@@ -689,14 +901,15 @@ public sealed class BucketFeedCache : IDisposable
             var now = _utcNow();
             foreach (var (url, item) in data.Entries)
             {
-                if (!url.Contains(SharedTimersDiskNeedle, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!IsPersistableKey(url)) continue;
                 var fetchedAt = DateTimeOffset.FromUnixTimeMilliseconds(item.FetchedAtUnixMs);
                 var age = now - fetchedAt;
-                if (age < TimeSpan.Zero || age >= _ttl || string.IsNullOrEmpty(item.Base64Bytes)) continue;
+                if (age < TimeSpan.Zero || age >= SinglePointBearTtl || string.IsNullOrEmpty(item.Base64Bytes)) continue;
                 var bytes = Convert.FromBase64String(item.Base64Bytes);
                 if (bytes.Length == 0) continue;
                 using (JsonDocument.Parse(bytes)) { }
-                _entries[url] = new Entry(bytes, fetchedAt);
+                var isSingle = url.StartsWith(BearHuntMapDiskPrefix, StringComparison.Ordinal) && DetectSingleBearPoint(bytes);
+                _entries[url] = new Entry(bytes, fetchedAt, isSingle);
             }
         }
         catch
@@ -707,18 +920,24 @@ public sealed class BucketFeedCache : IDisposable
 
     private void PersistIfEligible(string url)
     {
-        if (_diskCachePath == null || !url.Contains(SharedTimersDiskNeedle, StringComparison.OrdinalIgnoreCase)) return;
-        if (!_entries.TryGetValue(url, out var entry)) return;
+        if (_diskCachePath == null || !IsPersistableKey(url)) return;
         lock (_diskLock)
         {
             try
             {
                 var dir = Path.GetDirectoryName(_diskCachePath);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                var payload = new PersistedCache(new Dictionary<string, PersistedEntry>(StringComparer.Ordinal)
+                var now = _utcNow();
+                var map = new Dictionary<string, PersistedEntry>(StringComparer.Ordinal);
+                foreach (var kv in _entries)
                 {
-                    [url] = new PersistedEntry(Convert.ToBase64String(entry.Bytes), entry.FetchedAt.ToUnixTimeMilliseconds()),
-                });
+                    if (!IsPersistableKey(kv.Key)) continue;
+                    var age = now - kv.Value.FetchedAt;
+                    if (age < TimeSpan.Zero || age >= SinglePointBearTtl) continue;
+                    map[kv.Key] = new PersistedEntry(Convert.ToBase64String(kv.Value.Bytes), kv.Value.FetchedAt.ToUnixTimeMilliseconds());
+                }
+                if (map.Count == 0) return;
+                var payload = new PersistedCache(map);
                 var tmp = _diskCachePath + ".tmp";
                 File.WriteAllText(tmp, JsonSerializer.Serialize(payload), Encoding.UTF8);
                 File.Move(tmp, _diskCachePath, overwrite: true);
@@ -792,9 +1011,13 @@ public sealed class BucketFeedCache : IDisposable
                 return new(null, RateLimited: false);
 
             using (JsonDocument.Parse(bytes)) { }
+            var isSingle = DetectSingleBearPoint(bytes);
             if (ReadKeyEpoch(cacheKey) == startEpoch)
-                _entries[cacheKey] = new Entry(bytes, _utcNow());
-            return new(bytes, RateLimited: false);
+            {
+                _entries[cacheKey] = new Entry(bytes, _utcNow(), isSingle);
+                PersistIfEligible(cacheKey);
+            }
+            return new(bytes, RateLimited: false, IsSinglePoint: isSingle);
         }
         catch (OperationCanceledException) when (!_disposed)
         {

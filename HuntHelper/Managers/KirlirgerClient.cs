@@ -93,12 +93,13 @@ public sealed class KirlirgerClient : IDisposable
         BucketFeedCache? sharedCache = null,
         Func<DateTimeOffset>? utcNow = null,
         string bearHuntMapUrl = NestDirectSpotService.DefaultBearHuntMapUrl,
-        bool useBuiltInZonePoints = true)
+        bool useBuiltInZonePoints = true,
+        string bearTrackerRootUrl = BucketFeedCache.DefaultBearTrackerRoot)
     {
         var clock = utcNow ?? (() => DateTimeOffset.UtcNow);
         _ownsCache = sharedCache == null;
         _cache = sharedCache ?? new BucketFeedCache(utcNow: clock);
-        _direct = new NestDirectSpotService(_cache, baseUrl, clock, bearHuntMapUrl, useBuiltInZonePoints);
+        _direct = new NestDirectSpotService(_cache, baseUrl, clock, bearHuntMapUrl, useBuiltInZonePoints, bearTrackerRootUrl);
     }
 
     public KirlirgerClient(
@@ -170,11 +171,14 @@ public sealed class KirlirgerClient : IDisposable
         FetchAsync(dcFilter, forceRefresh: false, token);
 
     public Task<KirlirgerSnapshot> FetchAsync(string dcFilter, bool forceRefresh, CancellationToken token) =>
-        _direct.FetchKirlirgerAsync(dcFilter, forceRefresh, token, onProgress: null);
+        _direct.FetchKirlirgerAsync(dcFilter, forceRefresh, token, onProgress: null, cacheOnly: false);
+
+    public Task<KirlirgerSnapshot> FetchCachedOnlyAsync(string dcFilter, CancellationToken token) =>
+        _direct.FetchKirlirgerAsync(dcFilter, forceRefresh: false, token, onProgress: null, cacheOnly: true);
 
     public Task<KirlirgerSnapshot> FetchProgressiveAsync(
         string dcFilter, bool forceRefresh, Action<KirlirgerSnapshot> onProgress, CancellationToken token) =>
-        _direct.FetchKirlirgerAsync(dcFilter, forceRefresh, token, onProgress);
+        _direct.FetchKirlirgerAsync(dcFilter, forceRefresh, token, onProgress, cacheOnly: false);
 
     public static string FormatDayTag(DateTimeOffset targetUtc, DateTimeOffset nowUtc)
     {
