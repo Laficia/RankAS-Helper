@@ -69,6 +69,7 @@ public sealed class ATrainAutoBroadcaster
     private readonly Dictionary<(uint Territory, uint MobId), double> _liveHp = new();
     private readonly object _pendingLock = new();
     private readonly List<PendingKillNext> _pendingKillNext = new();
+    private readonly List<HuntTrainMob> _zoneLivingBuffer = new();
     private PendingZoneTeleport? _pendingZoneTeleport;
     private uint _lastWorldId;
 
@@ -210,11 +211,16 @@ public sealed class ATrainAutoBroadcaster
         }
 
         if (_lastWorldId != 0 && _lastWorldId != worldId)
+        {
+            if (_sent80.Count > 256) _sent80.RemoveWhere(k => k.World != worldId);
+            if (_sent30.Count > 256) _sent30.RemoveWhere(k => k.World != worldId);
+            if (_reportedDead.Count > 256) _reportedDead.RemoveWhere(k => k.World != worldId);
             lock (_pendingLock)
             {
                 _pendingKillNext.Clear();
                 _pendingZoneTeleport = null;
             }
+        }
         _lastWorldId = worldId;
 
         var liveList = _readLiveMobs();
@@ -305,7 +311,14 @@ public sealed class ATrainAutoBroadcaster
         }
 
         var targetMobId = _readTargetMobId();
-        var zoneLiving = queue.Where(m => m.WorldID == worldId && m.TerritoryID == territoryId && m.Instance == instance && !m.Dead).ToList();
+        _zoneLivingBuffer.Clear();
+        for (var i = 0; i < queue.Count; i++)
+        {
+            var m = queue[i];
+            if (m.WorldID == worldId && m.TerritoryID == territoryId && m.Instance == instance && !m.Dead)
+                _zoneLivingBuffer.Add(m);
+        }
+        var zoneLiving = _zoneLivingBuffer;
 
         // Reset flags first if any monster pulled out and regenerated back to full HP.
         foreach (var mob in zoneLiving)

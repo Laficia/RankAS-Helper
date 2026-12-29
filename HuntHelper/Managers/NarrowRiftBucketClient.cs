@@ -122,6 +122,11 @@ public sealed class NarrowRiftBucketClient : IDisposable
 
     public int GetRefreshCooldownSeconds() => _direct.GetRiftRefreshCooldownSeconds();
 
+    public PointCenterCacheSummary GetCacheSummary() => _direct.GetCacheSummary();
+
+    public Task<bool> FetchSingleWorldAsync(string dataCenter, string worldName, uint displayInstance, CancellationToken token) =>
+        _direct.FetchSingleWorldPointAsync(MobId, HuntKey, TerritoryId, dataCenter, worldName, displayInstance, token);
+
     public Task<NarrowRiftBucketSnapshot> FetchAsync(string dcFilter, bool forceRefresh, CancellationToken token) =>
         _direct.FetchNarrowRiftAsync(dcFilter, forceRefresh, token, onProgress: null, cacheOnly: false);
 

@@ -24,6 +24,7 @@ internal sealed partial class NarrowRiftUI
     private NarrowRiftBucketSnapshot? _riftPendingSnapshot;
     private long _riftReqGen;
     private Task<NarrowRiftBucketSnapshot>? _riftTask;
+    private Task<(bool Ok, string Message)>? _riftSingleTask;
     private CancellationTokenSource? _riftCts;
     private string _riftError = "";
 
@@ -31,6 +32,8 @@ internal sealed partial class NarrowRiftUI
     private readonly List<string> _riftCustomOrder = new();
     private readonly HashSet<string> _riftHiddenKeys = new(StringComparer.Ordinal);
     private readonly List<RiftBucketStopRow> _riftVisible = new();
+    private bool _riftVisibleDirty = true;
+    private NarrowRiftBucketSnapshot? _riftVisibleSnap;
     private string? _riftSelectedKey;
     private string status = "";
     private string? macroDraft;
@@ -79,6 +82,19 @@ internal sealed partial class NarrowRiftUI
 
     private void PollRiftTask()
     {
+        if (_riftSingleTask is { IsCompleted: true } singleTask)
+        {
+            _riftSingleTask = null;
+            try
+            {
+                var (ok, msg) = singleTask.GetAwaiter().GetResult();
+                status = msg;
+                if (ok && _riftTask == null)
+                    RequestRiftFetch(forceRefresh: false, cacheOnly: true);
+            }
+            catch (Exception ex) { status = $"拉取失败：{ex.Message}"; }
+        }
+
         var partial = Interlocked.Exchange(ref _riftPendingSnapshot, null);
         if (partial != null)
         {
@@ -113,6 +129,7 @@ internal sealed partial class NarrowRiftUI
             _riftCustomOrder.Clear();
             var sorted = SortStops(_riftSnapshot.OpenStops, _riftSortMode);
             foreach (var s in sorted) _riftCustomOrder.Add(s.RowKey);
+            _riftVisibleDirty = true;
             return;
         }
 
@@ -121,6 +138,7 @@ internal sealed partial class NarrowRiftUI
         var present = _riftCustomOrder.ToHashSet(StringComparer.Ordinal);
         foreach (var s in SortStops(_riftSnapshot.OpenStops, RiftSortMode.ProgressDesc))
             if (present.Add(s.RowKey)) _riftCustomOrder.Add(s.RowKey);
+        _riftVisibleDirty = true;
     }
 
     private static List<RiftBucketStopRow> SortStops(IReadOnlyList<RiftBucketStopRow> source, RiftSortMode mode)
@@ -154,6 +172,9 @@ internal sealed partial class NarrowRiftUI
 
     private void RefreshVisibleRiftStops()
     {
+        if (!_riftVisibleDirty && ReferenceEquals(_riftVisibleSnap, _riftSnapshot)) return;
+        _riftVisibleDirty = false;
+        _riftVisibleSnap = _riftSnapshot;
         _riftVisible.Clear();
         if (_riftSnapshot == null) return;
         var byKey = _riftSnapshot.OpenStops.ToDictionary(s => s.RowKey, StringComparer.Ordinal);
@@ -488,10 +509,19 @@ internal sealed partial class NarrowRiftUI
                                 ? $"已弹出地图并标记狭缝：{FormatWorldLine(stop.WorldName, stop.Instance)} 天外天垓 ({stop.X:0.00}, {stop.Y:0.00})"
                                 : "地图标点失败，请稍后重试。";
                         if (ImGui.MenuItem("前往")) GoToRiftStop(stop);
+                        if (ImGui.MenuItem("复制此服绿点") && _riftSnapshot != null)
+                        {
+                            var copyText = FormatRiftCopyText(stop, _riftSnapshot.AllValidPoints);
+                            ImGui.SetClipboardText(copyText);
+                            status = $"已复制：{copyText}";
+                        }
+                        if (ImGui.MenuItem("仅拉取此服排点"))
+                            RequestSingleRiftWorld(stop.DataCenter, stop.WorldName, stop.Instance);
                         ImGui.Separator();
                         if (ImGui.MenuItem("移出列表"))
                         {
                             _riftHiddenKeys.Add(stop.RowKey);
+                            _riftVisibleDirty = true;
                             if (_riftSelectedKey == stop.RowKey) _riftSelectedKey = null;
                         }
                         ImGui.EndPopup();
@@ -543,6 +573,12 @@ internal sealed partial class NarrowRiftUI
                     ImGui.SameLine(0, 5f * scale);
                     ImGui.AlignTextToFramePadding();
                     ImGui.TextUnformatted($"{_riftVisible.Count + i + 1}. {FormatWorldLine(pw.WorldName, pw.Instance)}");
+                    if (ImGui.BeginPopupContextItem($"##RiftPendCtx_{i}"))
+                    {
+                        if (ImGui.MenuItem("仅拉取此服排点"))
+                            RequestSingleRiftWorld(pw.DataCenter, pw.WorldName, pw.Instance);
+                        ImGui.EndPopup();
+                    }
 
                     ImGui.TableSetColumnIndex(1);
                     ImGui.AlignTextToFramePadding();
@@ -573,6 +609,7 @@ internal sealed partial class NarrowRiftUI
                             _riftCustomOrder.RemoveAt(fromIdx);
                             _riftCustomOrder.Insert(toIdx, moving);
                             _riftSortMode = RiftSortMode.Custom;
+                            _riftVisibleDirty = true;
                         }
                     }
                 }
@@ -583,7 +620,10 @@ internal sealed partial class NarrowRiftUI
             if (_riftHiddenKeys.Count > 0)
             {
                 if (ImGui.SmallButton($"恢复已移除 ({_riftHiddenKeys.Count})"))
+                {
                     _riftHiddenKeys.Clear();
+                    _riftVisibleDirty = true;
+                }
                 ImGui.SameLine(0, 8f * scale);
             }
             ImGui.AlignTextToFramePadding();
@@ -595,6 +635,33 @@ internal sealed partial class NarrowRiftUI
             ImGui.Spacing();
             DrawRiftCoolingCollapsible(snap, now, MathF.Max(74f * scale, coolingReserve - 26f * scale), scale);
         }
+    }
+
+    private static string FormatRiftCopyText(RiftBucketStopRow stop, IReadOnlyList<AfkSpotPointCoord> sPts)
+    {
+        var world = FormatWorldLine(stop.WorldName, stop.Instance);
+        var pts = new List<string>(stop.GreenPointIds.Length);
+        foreach (var pid in stop.GreenPointIds)
+        {
+            var coord = sPts.FirstOrDefault(p => p.Id == pid);
+            if (coord != null) pts.Add($"#{pid} ({coord.X:0.0}, {coord.Y:0.0})");
+        }
+        if (pts.Count == 0) pts.Add($"#{stop.PointId} ({stop.X:0.0}, {stop.Y:0.0})");
+        return $"{world} · 狭缝（{stop.Tag}）剩余{pts.Count}点：{string.Join(" / ", pts)}";
+    }
+
+    private void RequestSingleRiftWorld(string dc, string worldName, uint instance)
+    {
+        if (_riftTask != null || _riftSingleTask != null) { status = "当前正在刷新，请稍候…"; return; }
+        var label = FormatWorldLine(worldName, instance);
+        status = $"正在拉取 {label} 排点…";
+        _riftSingleTask = Task.Run(async () =>
+        {
+            var ok = await riftBucket.FetchSingleWorldAsync(dc, worldName, instance, CancellationToken.None).ConfigureAwait(false);
+            return ok
+                ? (true, $"已更新 {label} 排点")
+                : (false, $"{label} 暂未拿到有效排点（可能受限流或无数据）");
+        });
     }
 
     private void DrawRiftSortHeader(string title, bool isWorldHeader)
@@ -630,6 +697,7 @@ internal sealed partial class NarrowRiftUI
             _riftCustomOrder.Clear();
             foreach (var s in SortStops(_riftSnapshot.OpenStops, _riftSortMode))
                 _riftCustomOrder.Add(s.RowKey);
+            _riftVisibleDirty = true;
             resetRouteScroll = true;
         }
     }

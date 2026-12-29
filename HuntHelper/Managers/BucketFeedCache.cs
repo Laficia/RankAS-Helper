@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -19,6 +20,16 @@ public readonly record struct BearHuntMapFetchResult(
     bool FromCache,
     bool RateLimited);
 
+public readonly record struct PointCenterCacheSummary(
+    bool HasTimers,
+    int TimerWorldCount,
+    int BearPointCount,
+    int SingleLockedCount,
+    int NestObsGroupCount,
+    int CooldownSeconds,
+    bool BearPaused,
+    bool NestPaused);
+
 /// <summary>
 /// Shared in-memory (with optional disk persistence for shared timers) HTTP JSON cache used by Point Center
 /// and NestLiveReader. Enforces polite low-load access to both Bear Tracker (1 concurrent max, 1s paced delay,
@@ -26,7 +37,7 @@ public readonly record struct BearHuntMapFetchResult(
 /// (2 concurrent max, 800ms paced delay, 429/5xx/network circuit-breaker, 25-minute dynamic TTL,
 /// 5-minute manual-refresh cooldown).
 /// </summary>
-public sealed class BucketFeedCache : IDisposable
+public sealed partial class BucketFeedCache : IDisposable
 {
     public static readonly string DefaultUserAgent = BuildUserAgent();
     public static readonly TimeSpan DefaultTtl = TimeSpan.FromMinutes(25);
@@ -47,6 +58,7 @@ public sealed class BucketFeedCache : IDisposable
     private const string SharedTimersDiskNeedle = "/api/hunts/timers?tracker=1&all_worlds=1&rank=S";
     private const string BearTimersDiskPrefix = "bear-timers|";
     private const string BearHuntMapDiskPrefix = "bear|";
+    private const string NestObsDiskPrefix = "nest-obs|";
 
     private static string BuildUserAgent()
     {
@@ -60,10 +72,14 @@ public sealed class BucketFeedCache : IDisposable
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    private sealed record Entry(byte[] Bytes, DateTimeOffset FetchedAt, bool IsSinglePoint = false);
-    private sealed record BearFetchOutcome(byte[]? Bytes, bool RateLimited, bool IsSinglePoint = false);
+    private sealed record Entry(byte[] Bytes, DateTimeOffset FetchedAt, bool IsSinglePoint = false, IReadOnlySet<string>? CoveredWorlds = null);
+    private sealed record BearFetchOutcome(byte[]? Bytes, bool RateLimited, bool IsSinglePoint = false, IReadOnlySet<string>? CoveredWorlds = null);
     private sealed record PersistedCache(Dictionary<string, PersistedEntry> Entries);
-    private sealed record PersistedEntry(string Base64Bytes, long FetchedAtUnixMs);
+    private sealed record PersistedEntry(string Base64Bytes, long FetchedAtUnixMs, string[]? CoveredWorlds = null);
+
+    [GeneratedRegex("""<input\b(?=[^>]*\bname\s*=\s*["']csrfmiddlewaretoken["'])(?=[^>]*\bvalue\s*=\s*["']([^"']+)["'])[^>]*>""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BearCsrfRegex();
 
     private readonly HttpClient _http;
     private readonly CookieContainer _bearCookies = new();
@@ -478,7 +494,7 @@ public sealed class BucketFeedCache : IDisposable
             if (anchorMs <= prev + 60_000L) return false;
             if (_lastAnchors.TryUpdate(key, anchorMs, prev))
             {
-                InvalidateWorldPointCache(territoryId, huntKey, worldName, worldLabel, bearOnly: bearOnly);
+                InvalidateWorldPointCache(territoryId, huntKey, worldName, worldLabel, bearOnly: bearOnly, displayInst: displayInst);
                 return true;
             }
         }
@@ -490,7 +506,7 @@ public sealed class BucketFeedCache : IDisposable
     /// Returns true if any cached entry was removed.
     /// </summary>
     public bool InvalidateMobDeath(
-        uint mobId, uint territoryId, string huntKey, string worldName, string worldLabel = "", bool invalidateTimers = false)
+        uint mobId, uint territoryId, string huntKey, string worldName, string worldLabel = "", bool invalidateTimers = false, uint? displayInst = null)
     {
         var removed = false;
         if (invalidateTimers && mobId != 0)
@@ -502,12 +518,12 @@ public sealed class BucketFeedCache : IDisposable
                     removed |= EvictKey(k);
             }
         }
-        if (InvalidateWorldPointCache(territoryId, huntKey, worldName, worldLabel, bearOnly: !invalidateTimers))
+        if (InvalidateWorldPointCache(territoryId, huntKey, worldName, worldLabel, bearOnly: !invalidateTimers, displayInst: displayInst))
             removed = true;
         return removed;
     }
 
-    private bool InvalidateWorldPointCache(uint territoryId, string huntKey, string worldName, string worldLabel, bool bearOnly = false)
+    private bool InvalidateWorldPointCache(uint territoryId, string huntKey, string worldName, string worldLabel, bool bearOnly = false, uint? displayInst = null)
     {
         var removed = false;
         var bearPrefix = string.IsNullOrEmpty(huntKey) ? null : $"|{huntKey}";
@@ -520,7 +536,7 @@ public sealed class BucketFeedCache : IDisposable
             {
                 if (bearPrefix != null && worldSuffix != null &&
                     k.EndsWith(worldSuffix, StringComparison.Ordinal) &&
-                    MatchesBearHuntKey(k, huntKey, worldName))
+                    MatchesBearHuntKey(k, huntKey, worldName, displayInst))
                 {
                     removed |= EvictKey(k);
                 }
@@ -546,7 +562,7 @@ public sealed class BucketFeedCache : IDisposable
         return removed;
     }
 
-    private static bool MatchesBearHuntKey(string cacheKey, string huntKey, string worldName)
+    private static bool MatchesBearHuntKey(string cacheKey, string huntKey, string worldName, uint? displayInst = null)
     {
         // Format: bear|{endpointUrl}|{huntName}|{worldName}
         // huntName is either "{huntKey}" or "{huntKey} {instance}"
@@ -557,6 +573,10 @@ public sealed class BucketFeedCache : IDisposable
         var expectedSuffix = $"|{worldName}";
         if (!tail.EndsWith(expectedSuffix, StringComparison.Ordinal)) return false;
         var between = tail[..^expectedSuffix.Length];
+        if (displayInst is > 0)
+            return between.Length == 2 && between[0] == ' ' && between[1] == (char)('0' + displayInst.Value);
+        if (displayInst is 0)
+            return between.Length == 0;
         if (between.Length == 0) return true;
         return between.Length >= 2 && between[0] == ' ' && char.IsAsciiDigit(between[1]);
     }
@@ -650,7 +670,66 @@ public sealed class BucketFeedCache : IDisposable
     private static bool IsPersistableKey(string key) =>
         key.Contains(SharedTimersDiskNeedle, StringComparison.OrdinalIgnoreCase) ||
         key.StartsWith(BearTimersDiskPrefix, StringComparison.Ordinal) ||
-        key.StartsWith(BearHuntMapDiskPrefix, StringComparison.Ordinal);
+        key.StartsWith(BearHuntMapDiskPrefix, StringComparison.Ordinal) ||
+        key.StartsWith(NestObsDiskPrefix, StringComparison.Ordinal);
+
+    public bool TryGetPersistedBytes(string key, out byte[] bytes, out DateTimeOffset fetchedAt)
+    {
+        if (_entries.TryGetValue(key, out var entry))
+        {
+            bytes = entry.Bytes;
+            fetchedAt = entry.FetchedAt;
+            return true;
+        }
+        bytes = [];
+        fetchedAt = DateTimeOffset.MinValue;
+        return false;
+    }
+
+    public void SavePersistedBytes(string key, byte[] bytes, DateTimeOffset fetchedAt)
+    {
+        if (string.IsNullOrEmpty(key) || bytes.Length == 0) return;
+        _entries[key] = new Entry(bytes, fetchedAt);
+        PersistIfEligible(key);
+    }
+
+    public PointCenterCacheSummary GetPointCenterCacheSummary(string trackerRootUrl)
+    {
+        var now = _utcNow();
+        var bearKey = !string.IsNullOrEmpty(trackerRootUrl) ? BuildBearTimersCacheKey(trackerRootUrl) : "";
+        var hasTimers = false;
+        var timerWorlds = 0;
+        var cooldown = 0;
+        if (bearKey.Length > 0 && _entries.TryGetValue(bearKey, out var tEntry))
+        {
+            hasTimers = true;
+            timerWorlds = tEntry.CoveredWorlds?.Count ?? 0;
+            cooldown = GetManualRefreshCooldownSeconds(bearKey);
+        }
+        var bearPts = 0;
+        var singleLocked = 0;
+        var nestGroups = 0;
+        foreach (var kv in _entries)
+        {
+            var age = now - kv.Value.FetchedAt;
+            if (age < TimeSpan.Zero || age >= SinglePointBearTtl) continue;
+            if (kv.Key.StartsWith(BearHuntMapDiskPrefix, StringComparison.Ordinal))
+            {
+                bearPts++;
+                if (kv.Value.IsSinglePoint) singleLocked++;
+            }
+            else if (kv.Key.StartsWith(NestObsDiskPrefix, StringComparison.Ordinal) && age < _ttl)
+            {
+                nestGroups++;
+            }
+            else if (!hasTimers && kv.Key.Contains(SharedTimersDiskNeedle, StringComparison.OrdinalIgnoreCase))
+            {
+                hasTimers = true;
+                cooldown = Math.Max(cooldown, GetManualRefreshCooldownSeconds(kv.Key));
+            }
+        }
+        return new PointCenterCacheSummary(hasTimers, timerWorlds, bearPts, singleLocked, nestGroups, cooldown, IsBearPaused, IsNestPaused);
+    }
 
     private static bool DetectSingleBearPoint(byte[] bytes)
     {
@@ -676,14 +755,36 @@ public sealed class BucketFeedCache : IDisposable
 
     /// <summary>
     /// Batch-fetches Bear Tracker /api/lastDeathTimers for all requested worlds in ONE POST.
-    /// Shares the 1-concurrent gate, 1.5s pacing delay, CSRF session, circuit-breaker, and 25-min disk cache.
+    /// Shares the 1-concurrent gate, 1.5s pacing delay, CSRF session, circuit-breaker, covered-world merge,
+    /// and 25-min disk cache across Point Center and S-train kill verification.
     /// </summary>
     public async Task<BearHuntMapFetchResult> PostBearLastDeathTimersAsync(
-        string trackerRootUrl, IReadOnlyCollection<string> worldNames, bool forceRefresh, CancellationToken token)
+        string trackerRootUrl, IReadOnlyCollection<string> worldNames, bool forceRefresh, CancellationToken token, TimeSpan? maxAgeOverride = null)
     {
+        var worlds = worldNames.Where(w => !string.IsNullOrWhiteSpace(w)).Distinct(StringComparer.Ordinal).Take(40).ToArray();
+        if (worlds.Length == 0) return new(null, FromCache: false, RateLimited: false);
+
         var cacheKey = BuildBearTimersCacheKey(trackerRootUrl);
-        if (TryGetCachedJson(cacheKey, forceRefresh, out var hit))
-            return new(hit, FromCache: true, RateLimited: false);
+        var effectiveTtl = maxAgeOverride ?? _ttl;
+        var missingWorlds = worlds;
+
+        if (_entries.TryGetValue(cacheKey, out var cached))
+        {
+            var age = _utcNow() - cached.FetchedAt;
+            var covered = cached.CoveredWorlds;
+            var coversAll = covered != null && worlds.All(covered.Contains);
+            var isFresh = age >= TimeSpan.Zero && (age < effectiveTtl && !forceRefresh || forceRefresh && age < _minManualInterval);
+            if (isFresh && coversAll)
+                return new(TryParse(cached.Bytes), FromCache: true, RateLimited: false);
+            // Global manual-refresh cooldown prevents rapid back-to-back calls across Point Center & S-train verify.
+            if (age >= TimeSpan.Zero && age < _minManualInterval && coversAll)
+                return new(TryParse(cached.Bytes), FromCache: true, RateLimited: false);
+            if (isFresh && covered != null && covered.Count > 0)
+            {
+                var diff = worlds.Where(w => !covered.Contains(w)).ToArray();
+                if (diff.Length > 0) missingWorlds = diff;
+            }
+        }
 
         if (IsBearPaused)
         {
@@ -692,13 +793,15 @@ public sealed class BucketFeedCache : IDisposable
             return new(null, FromCache: false, RateLimited: true);
         }
 
-        var worlds = worldNames.Where(w => !string.IsNullOrWhiteSpace(w)).Distinct(StringComparer.Ordinal).Take(40).ToArray();
-        if (worlds.Length == 0) return new(null, FromCache: false, RateLimited: false);
+        var fetchWorlds = missingWorlds;
+        var inflightKey = fetchWorlds.Length == worlds.Length
+            ? cacheKey
+            : $"{cacheKey}|{string.Join(",", fetchWorlds.OrderBy(w => w, StringComparer.Ordinal))}";
 
-        var entry = _inflightBear.GetOrAdd(cacheKey, k =>
+        var entry = _inflightBear.GetOrAdd(inflightKey, _ =>
         {
             Lazy<Task<BearFetchOutcome>>? created = null;
-            created = new Lazy<Task<BearFetchOutcome>>(() => FetchBearTimersCoreAsync(trackerRootUrl, k, worlds, created!), LazyThreadSafetyMode.ExecutionAndPublication);
+            created = new Lazy<Task<BearFetchOutcome>>(() => FetchBearTimersCoreAsync(trackerRootUrl, cacheKey, inflightKey, fetchWorlds, created!), LazyThreadSafetyMode.ExecutionAndPublication);
             return created;
         });
         BearFetchOutcome outcome;
@@ -716,18 +819,82 @@ public sealed class BucketFeedCache : IDisposable
         return new(null, FromCache: false, RateLimited: outcome.RateLimited);
     }
 
+    private static HashSet<string> ExtractBearTimerWorlds(byte[] bytes)
+    {
+        var worlds = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            using var doc = JsonDocument.Parse(bytes);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("timers", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                return worlds;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object &&
+                    item.TryGetProperty("worldName", out var w) && w.ValueKind == JsonValueKind.String)
+                {
+                    var name = w.GetString();
+                    if (!string.IsNullOrWhiteSpace(name)) worlds.Add(name);
+                }
+            }
+        }
+        catch { }
+        return worlds;
+    }
+
+    private static byte[] MergeBearTimersBytes(byte[] existingBytes, IReadOnlySet<string> fetchedWorlds, byte[] newBytes)
+    {
+        try
+        {
+            using var oldDoc = JsonDocument.Parse(existingBytes);
+            using var newDoc = JsonDocument.Parse(newBytes);
+            if (oldDoc.RootElement.ValueKind != JsonValueKind.Object || newDoc.RootElement.ValueKind != JsonValueKind.Object ||
+                !oldDoc.RootElement.TryGetProperty("timers", out var oldArr) || oldArr.ValueKind != JsonValueKind.Array ||
+                !newDoc.RootElement.TryGetProperty("timers", out var newArr) || newArr.ValueKind != JsonValueKind.Array)
+                return newBytes;
+
+            using var ms = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            {
+                writer.WriteStartObject();
+                writer.WritePropertyName("timers");
+                writer.WriteStartArray();
+                foreach (var item in oldArr.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Object &&
+                        item.TryGetProperty("worldName", out var w) && w.ValueKind == JsonValueKind.String &&
+                        w.GetString() is { } wn && fetchedWorlds.Contains(wn))
+                        continue;
+                    item.WriteTo(writer);
+                }
+                foreach (var item in newArr.EnumerateArray())
+                    item.WriteTo(writer);
+                writer.WriteEndArray();
+                writer.WriteEndObject();
+            }
+            return ms.ToArray();
+        }
+        catch
+        {
+            return newBytes;
+        }
+    }
+
     private async Task<BearFetchOutcome> FetchBearTimersCoreAsync(
-        string trackerRootUrl, string cacheKey, string[] worlds, Lazy<Task<BearFetchOutcome>> owner)
+        string trackerRootUrl, string cacheKey, string inflightKey, string[] worlds, Lazy<Task<BearFetchOutcome>> owner)
     {
         var acquired = false;
         var startEpoch = ReadKeyEpoch(cacheKey);
         var rootUri = new Uri(trackerRootUrl.TrimEnd('/') + "/");
         try
         {
+            if (_disposed) return new(null, RateLimited: false);
             await _bearGate.WaitAsync().ConfigureAwait(false);
             acquired = true;
+            if (_disposed) return new(null, RateLimited: false);
             if (IsBearPaused) return new(null, RateLimited: true);
             await WaitBearPacingSlotAsync().ConfigureAwait(false);
+            if (_disposed) return new(null, RateLimited: false);
             if (IsBearPaused) return new(null, RateLimited: true);
 
             for (var attempt = 0; attempt < 2; attempt++)
@@ -744,13 +911,13 @@ public sealed class BucketFeedCache : IDisposable
                     }
                     if (!page.IsSuccessStatusCode) return new(null, RateLimited: false);
                     var html = await page.Content.ReadAsStringAsync(pageCts.Token).ConfigureAwait(false);
-                    var m = System.Text.RegularExpressions.Regex.Match(
-                        html,
-                        """<input\b(?=[^>]*\bname\s*=\s*["']csrfmiddlewaretoken["'])(?=[^>]*\bvalue\s*=\s*["']([^"']+)["'])[^>]*>""",
-                        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+                    var m = BearCsrfRegex().Match(html);
                     if (!m.Success) return new(null, RateLimited: false);
                     _bearCsrfToken = WebUtility.HtmlDecode(m.Groups[1].Value);
+                    if (IsBearPaused) return new(null, RateLimited: true);
                     await WaitBearPacingSlotAsync().ConfigureAwait(false);
+                    if (_disposed) return new(null, RateLimited: false);
+                    if (IsBearPaused) return new(null, RateLimited: true);
                 }
 
                 using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(rootUri, "api/lastDeathTimers"));
@@ -766,6 +933,9 @@ public sealed class BucketFeedCache : IDisposable
                 if (resp.StatusCode == HttpStatusCode.Forbidden && attempt == 0)
                 {
                     _bearCsrfToken = null;
+                    if (IsBearPaused) return new(null, RateLimited: true);
+                    await WaitBearPacingSlotAsync().ConfigureAwait(false);
+                    if (_disposed || IsBearPaused) return new(null, RateLimited: IsBearPaused);
                     continue;
                 }
                 if (resp.StatusCode == HttpStatusCode.TooManyRequests)
@@ -783,12 +953,25 @@ public sealed class BucketFeedCache : IDisposable
                 var bytes = await resp.Content.ReadAsByteArrayAsync(timeoutCts.Token).ConfigureAwait(false);
                 if (bytes.Length == 0) return new(null, RateLimited: false);
                 using (JsonDocument.Parse(bytes)) { }
+
+                var fetchedSet = new HashSet<string>(worlds, StringComparer.Ordinal);
+                var mergedBytes = bytes;
+                var mergedCovered = fetchedSet;
+                var now = _utcNow();
                 if (ReadKeyEpoch(cacheKey) == startEpoch)
                 {
-                    _entries[cacheKey] = new Entry(bytes, _utcNow());
+                    if (_entries.TryGetValue(cacheKey, out var prior) && prior.CoveredWorlds != null &&
+                        now >= prior.FetchedAt && now - prior.FetchedAt < _ttl &&
+                        prior.CoveredWorlds.Any(w => !fetchedSet.Contains(w)))
+                    {
+                        mergedBytes = MergeBearTimersBytes(prior.Bytes, fetchedSet, bytes);
+                        mergedCovered = new HashSet<string>(prior.CoveredWorlds, StringComparer.Ordinal);
+                        mergedCovered.UnionWith(fetchedSet);
+                    }
+                    _entries[cacheKey] = new Entry(mergedBytes, now, IsSinglePoint: false, CoveredWorlds: mergedCovered);
                     PersistIfEligible(cacheKey);
                 }
-                return new(bytes, RateLimited: false);
+                return new(mergedBytes, RateLimited: false, CoveredWorlds: mergedCovered);
             }
             return new(null, RateLimited: false);
         }
@@ -806,7 +989,7 @@ public sealed class BucketFeedCache : IDisposable
         finally
         {
             if (acquired) { try { _bearGate.Release(); } catch (ObjectDisposedException) { } }
-            _inflightBear.TryRemove(new System.Collections.Generic.KeyValuePair<string, Lazy<Task<BearFetchOutcome>>>(cacheKey, owner));
+            _inflightBear.TryRemove(new System.Collections.Generic.KeyValuePair<string, Lazy<Task<BearFetchOutcome>>>(inflightKey, owner));
         }
     }
 
@@ -909,7 +1092,14 @@ public sealed class BucketFeedCache : IDisposable
                 if (bytes.Length == 0) continue;
                 using (JsonDocument.Parse(bytes)) { }
                 var isSingle = url.StartsWith(BearHuntMapDiskPrefix, StringComparison.Ordinal) && DetectSingleBearPoint(bytes);
-                _entries[url] = new Entry(bytes, fetchedAt, isSingle);
+                IReadOnlySet<string>? coveredWorlds = null;
+                if (url.StartsWith(BearTimersDiskPrefix, StringComparison.Ordinal))
+                {
+                    coveredWorlds = item.CoveredWorlds is { Length: > 0 } cw
+                        ? new HashSet<string>(cw, StringComparer.Ordinal)
+                        : ExtractBearTimerWorlds(bytes);
+                }
+                _entries[url] = new Entry(bytes, fetchedAt, isSingle, coveredWorlds);
             }
         }
         catch
@@ -934,9 +1124,16 @@ public sealed class BucketFeedCache : IDisposable
                     if (!IsPersistableKey(kv.Key)) continue;
                     var age = now - kv.Value.FetchedAt;
                     if (age < TimeSpan.Zero || age >= SinglePointBearTtl) continue;
-                    map[kv.Key] = new PersistedEntry(Convert.ToBase64String(kv.Value.Bytes), kv.Value.FetchedAt.ToUnixTimeMilliseconds());
+                    map[kv.Key] = new PersistedEntry(
+                        Convert.ToBase64String(kv.Value.Bytes),
+                        kv.Value.FetchedAt.ToUnixTimeMilliseconds(),
+                        kv.Value.CoveredWorlds is { Count: > 0 } cw ? cw.ToArray() : null);
                 }
-                if (map.Count == 0) return;
+                if (map.Count == 0)
+                {
+                    if (File.Exists(_diskCachePath)) File.Delete(_diskCachePath);
+                    return;
+                }
                 var payload = new PersistedCache(map);
                 var tmp = _diskCachePath + ".tmp";
                 File.WriteAllText(tmp, JsonSerializer.Serialize(payload), Encoding.UTF8);

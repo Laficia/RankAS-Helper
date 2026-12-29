@@ -17,7 +17,6 @@ public sealed partial class HuntPointMacroUI
     private string _presetNewWorldName = "";
     private string _presetHistoryFilter = "";
     private string _presetStatus = "";
-    private bool _quickPickShowHistory;
 
     internal void ToggleTriggerPresetsWindow()
     {
@@ -465,7 +464,9 @@ public sealed partial class HuntPointMacroUI
         var emptyIdx = _triggerDrafts.FindIndex(d => string.IsNullOrWhiteSpace(d.Name));
         if (emptyIdx >= 0)
         {
-            SetTriggerDraft(emptyIdx, checkedPerson);
+            _triggerDrafts[emptyIdx] = checkedPerson;
+            _clearedRoster = false;
+            _draftError = ValidateTriggerDrafts();
         }
         else
         {
@@ -486,73 +487,53 @@ public sealed partial class HuntPointMacroUI
         var history = _settings.TriggerHistory;
         if (presets.Count == 0 && history.Count == 0) return;
 
-        if (_quickPickShowHistory && history.Count == 0) _quickPickShowHistory = false;
-        if (!_quickPickShowHistory && presets.Count == 0) _quickPickShowHistory = true;
-
-        ImGui.Separator();
-
-        // Tab switch pills: 常用预填 / 历史记录
-        var activeCol = TrainTheme.Color(ImGuiCol.Button);
-        var idleCol = TrainTheme.Color(ImGuiCol.FrameBg);
         var pad2 = ImGui.GetStyle().FramePadding.X * 2f;
+        int delHistIdx = -1;
+        HuntTrigger? pinFromHist = null;
 
-        if (presets.Count > 0)
+        void DrawChipRow(string label, List<HuntTrigger> list, bool isHistory, int maxShow)
         {
-            var lbl = $"常用预填 ({presets.Count})";
-            if (DrawMiniTabChip(lbl, !_quickPickShowHistory, activeCol, idleCol))
-                _quickPickShowHistory = false;
-            if (history.Count > 0) ImGui.SameLine(0, 4f * scale);
-        }
-        if (history.Count > 0)
-        {
-            var lbl = $"历史记录 ({history.Count})";
-            if (DrawMiniTabChip(lbl, _quickPickShowHistory, activeCol, idleCol))
-                _quickPickShowHistory = true;
-        }
-        ImGui.SameLine(0, 8f * scale);
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextDisabled(_quickPickShowHistory ? "点击填入 · 右键收藏/删除" : "按自定义顺序 · 点击填入");
-
-        var items = _quickPickShowHistory ? history : presets;
-        var maxH = MathF.Min(68f * scale, MathF.Max(28f * scale, ((items.Count + 2) / 3) * (ImGui.GetFrameHeight() + 4f * scale) + 6f * scale));
-        if (ImGui.BeginChild("##TriggerQuickChips", new Vector2(-1, maxH), false))
-        {
+            if (list.Count == 0) return;
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextDisabled(label);
             var availX = ImGui.GetContentRegionAvail().X;
-            var cursorX = 0f;
-            int delHistIdx = -1;
-            HuntTrigger? pinFromHist = null;
-
-            for (int i = 0; i < items.Count; i++)
+            var cursorX = ImGui.CalcTextSize(label).X + 6f * scale;
+            var shown = Math.Min(list.Count, maxShow);
+            for (int i = 0; i < shown; i++)
             {
-                var p = items[i];
+                var p = list[i];
                 if (p == null) continue;
                 var inDraft = _triggerDrafts.Any(d => HuntPointMacroSettings.SameTrigger(d, p));
                 var chipText = inDraft ? $"✓ {p.Label}" : p.Label;
-                var chipW = ImGui.CalcTextSize(chipText).X + pad2 + 4f * scale;
+                var chipW = ImGui.CalcTextSize(chipText).X + pad2 + 6f * scale;
 
                 if (cursorX > 0 && cursorX + chipW > availX)
-                {
                     cursorX = 0f;
-                }
-                else if (cursorX > 0)
-                {
-                    ImGui.SameLine(0, 4f * scale);
-                }
+                else
+                    ImGui.SameLine(0, 5f * scale);
 
-                ImGui.PushID($"QuickChip_{(_quickPickShowHistory ? "H" : "P")}_{i}");
+                ImGui.PushID($"QuickChip_{(isHistory ? "H" : "P")}_{i}");
+                ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 10f * scale);
+                ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 1f);
                 if (inDraft)
                 {
-                    var okCol = new Vector4(0.16f, 0.54f, 0.36f, 0.85f);
+                    var okCol = new Vector4(0.13f, 0.77f, 0.37f, 0.25f);
                     ImGui.PushStyleColor(ImGuiCol.Button, okCol);
-                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, okCol with { W = 0.96f });
+                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, okCol with { W = 0.40f });
+                    ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.13f, 0.77f, 0.37f, 0.72f));
+                }
+                else
+                {
+                    ImGui.PushStyleColor(ImGuiCol.Button, TrainTheme.Color(ImGuiCol.FrameBg) with { W = 0.65f });
+                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, TrainTheme.Color(ImGuiCol.ButtonHovered) with { W = 0.55f });
+                    ImGui.PushStyleColor(ImGuiCol.Border, TrainTheme.Color(ImGuiCol.Border) with { W = 0.65f });
                 }
                 if (ImGui.SmallButton(chipText))
-                {
                     ApplyQuickTriggerToDraft(p);
-                }
-                if (inDraft) ImGui.PopStyleColor(2);
+                ImGui.PopStyleColor(3);
+                ImGui.PopStyleVar(2);
 
-                if (_quickPickShowHistory && ImGui.BeginPopupContextItem("##HistChipCtx"))
+                if (isHistory && ImGui.BeginPopupContextItem("##HistChipCtx"))
                 {
                     var alreadyPreset = presets.Any(x => x != null && HuntPointMacroSettings.SameTrigger(x, p));
                     if (ImGui.MenuItem("收藏到常用预填", "", false, !alreadyPreset))
@@ -563,21 +544,24 @@ public sealed partial class HuntPointMacroUI
                 }
 
                 ImGui.PopID();
-                cursorX += chipW + 4f * scale;
-            }
-
-            if (pinFromHist != null && _settings.AddTriggerPreset(pinFromHist))
-            {
-                _save();
-                _thanksStatus = $"已收藏到常用预填：{pinFromHist.Label}";
-            }
-            if (delHistIdx >= 0 && _settings.RemoveTriggerHistory(delHistIdx))
-            {
-                _save();
-                _thanksStatus = "已从历史记录移除。";
+                cursorX += chipW + 5f * scale;
             }
         }
-        ImGui.EndChild();
+
+        DrawChipRow("常用：", presets, isHistory: false, maxShow: 10);
+        if (presets.Count > 0 && history.Count > 0) ImGui.Spacing();
+        DrawChipRow("最近：", history, isHistory: true, maxShow: 10);
+
+        if (pinFromHist != null && _settings.AddTriggerPreset(pinFromHist))
+        {
+            _save();
+            _thanksStatus = $"已收藏到常用预填：{pinFromHist.Label}";
+        }
+        if (delHistIdx >= 0 && _settings.RemoveTriggerHistory(delHistIdx))
+        {
+            _save();
+            _thanksStatus = "已从历史记录移除。";
+        }
     }
 
     private static bool DrawMiniTabChip(string label, bool active, Vector4 activeCol, Vector4 idleCol)

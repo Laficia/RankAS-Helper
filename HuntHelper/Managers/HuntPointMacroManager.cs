@@ -71,6 +71,42 @@ public sealed class HuntPointMacroManager : IDisposable
 
     internal string PreviewNextS(HuntTrainMob next) => PreviewS(next);
 
+    internal string PreviewA(HuntTrainMob target) => PreviewTemplateForTarget(ResolveTemplate(target, "A"), target, "A");
+
+    internal string PreviewTraffic(HuntTrainMob nextMob)
+    {
+        var template = string.IsNullOrWhiteSpace(_config.PointMacros.TrafficMacroTemplate)
+            ? HuntPointMacroSettings.DefaultTrafficMacro
+            : _config.PointMacros.TrafficMacroTemplate;
+        var flagTemplate = nextMob.Instance > 0
+            ? template
+            : template
+                .Replace("<flag>", "<水晶坐标>", StringComparison.OrdinalIgnoreCase)
+                .Replace("<pos>", "<水晶坐标>", StringComparison.OrdinalIgnoreCase);
+        return PreviewTemplateForTarget(flagTemplate, nextMob, "A");
+    }
+
+    private string PreviewTemplateForTarget(string template, HuntTrainMob target, string rank)
+    {
+        if (!_client.IsLoggedIn || !_player.IsLoaded) return "请先登录并等待角色加载";
+        try
+        {
+            var lines = Prepare(template, target, rank);
+            var text = string.Join("\n", lines.Where(l => !l.IsWaitOnly).Select(l => l.Text));
+            if (text.Length == 0) return "预设仅包含等待指令";
+            if (!lines.Any(l => l.UsesFlag)) return text;
+            var map = DisplayName(target.MapName);
+            var instance = target.Instance == 0 ? "" : $" {target.Instance}线";
+            if (lines.Any(l => l.UsesCrystalFlag))
+            {
+                var pos = ResolveCrystalFlagPosition(target);
+                return text + FormattableString.Invariant($"\n<水晶坐标>  {map}{instance} ({pos.X:0.0}, {pos.Y:0.0})");
+            }
+            return text + FormattableString.Invariant($"\n<flag>  {map}{instance} ({target.Position.X:0.0}, {target.Position.Y:0.0})");
+        }
+        catch (ArgumentException ex) { return ex.Message; }
+    }
+
     internal string PreviewS(HuntTrainMob target)
     {
         if (!_client.IsLoggedIn || !_player.IsLoaded) return "请先登录并等待角色加载";
@@ -243,7 +279,9 @@ public sealed class HuntPointMacroManager : IDisposable
         // Instanced zones flag the A-rank spawn directly; non-instanced zones gather at the nearest crystal.
         var flagTemplate = nextMob.Instance > 0
             ? template
-            : template.Replace("<flag>", "<水晶坐标>", StringComparison.OrdinalIgnoreCase);
+            : template
+                .Replace("<flag>", "<水晶坐标>", StringComparison.OrdinalIgnoreCase)
+                .Replace("<pos>", "<水晶坐标>", StringComparison.OrdinalIgnoreCase);
         SendTemplate(flagTemplate, nextMob, "A");
     }
 
@@ -256,7 +294,7 @@ public sealed class HuntPointMacroManager : IDisposable
         {
             var hpText = $"{Math.Clamp((int)Math.Round(hpPercent), 1, 100)}%";
             template = template
-                .Replace("<t>", mob.Name, StringComparison.OrdinalIgnoreCase)
+                .Replace("<t>", DisplayName(mob.Name), StringComparison.OrdinalIgnoreCase)
                 .Replace("<targethpp>", hpText, StringComparison.OrdinalIgnoreCase)
                 .Replace("<pos>", "<flag>", StringComparison.OrdinalIgnoreCase);
         }

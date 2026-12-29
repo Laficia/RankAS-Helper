@@ -4,8 +4,8 @@
     <AssemblyName>RankA helper</AssemblyName>
     <Authors>https://github.com/img02</Authors>
     <Company></Company>
-    <Version>1.0.0.100</Version>
-    <Description>HuntHelper 跨服找A，S车报点</Description>
+    <Version>1.0.0.101</Version>
+    <Description>RankA/S Helper - FF14 国服狩猎记录与点位中心</Description>
     <Copyright></Copyright>
     <PackageProjectUrl>https://github.com/Laficia/RankAS-Helper</PackageProjectUrl>
   </PropertyGroup>

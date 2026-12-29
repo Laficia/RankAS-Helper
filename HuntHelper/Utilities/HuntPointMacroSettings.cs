@@ -82,6 +82,7 @@ public sealed class HuntPointMacroSettings
 
     public string TriggerThanksTemplate { get; set; } = DefaultTriggerThanksTemplate;
     public string JointThanksTemplate { get; set; } = DefaultJointThanksTemplate;
+    public bool AutoSplitThanksOverLimit { get; set; } = true;
     public string CurrentCallTemplate { get; set; } = DefaultCurrentCall;
     public string AAuto80CallTemplate { get; set; } = DefaultAAuto80Call;
     public string TrafficMacroTemplate { get; set; } = DefaultTrafficMacro;

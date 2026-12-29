@@ -9,8 +9,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Numerics;
-using System.Threading;
-using System.Threading.Tasks;
 
 namespace HuntHelper.Gui;
 
@@ -20,7 +18,9 @@ public unsafe partial class CounterUI : IDisposable
     private string _lastFailedFateInfo = string.Empty;
     private readonly int fateRemainingTimeOffset = 0; //changes every patch or something? note to self: this is subtracted from time remaining
     private DateTime _startTime = DateTime.Now;
-    private HashSet<IFate> _currentFates = new HashSet<IFate>();
+    private readonly List<IFate> _currentFates = new();
+    private readonly HashSet<uint> _currentFateIds = new();
+    private long _fateSortDueTick;
 
     private readonly Vector4 _green = new Vector4(0, 1, 0, 1);
     private readonly Vector4 _red = new Vector4(1, 0, 0, 1);
@@ -91,12 +91,25 @@ public unsafe partial class CounterUI : IDisposable
 
     private void PopulateFateList()
     {
+        var added = false;
         foreach (var fate in _fateTable)
         {
-            if (_currentFates.Add(fate))
+            if (_currentFateIds.Add(fate.FateId))
             {
-                _currentFates = new HashSet<IFate>(_currentFates.OrderBy(f => f.TimeRemaining > 0 ? f.TimeRemaining : long.MaxValue));
+                _currentFates.Add(fate);
+                added = true;
             }
+        }
+        var nowTick = Environment.TickCount64;
+        if (added || (_fateSortDueTick != 0 && nowTick >= _fateSortDueTick))
+        {
+            _fateSortDueTick = 0;
+            _currentFates.Sort((a, b) =>
+            {
+                var ra = a.TimeRemaining > 0 ? a.TimeRemaining : long.MaxValue;
+                var rb = b.TimeRemaining > 0 ? b.TimeRemaining : long.MaxValue;
+                return ra.CompareTo(rb);
+            });
         }
 
 #if DEBUG
@@ -125,11 +138,13 @@ public unsafe partial class CounterUI : IDisposable
 
     private void UpdateCurrentFates()
     {
-        foreach (var cf in _currentFates)
+        for (int i = _currentFates.Count - 1; i >= 0; i--)
         {
+            var cf = _currentFates[i];
             if (cf.State == FateState.Ended)
             {
-                _currentFates.Remove(cf);
+                _currentFateIds.Remove(cf.FateId);
+                _currentFates.RemoveAt(i);
                 continue;
             }
 
@@ -142,7 +157,8 @@ public unsafe partial class CounterUI : IDisposable
                                       $"{cf.Name} @ {cf.Progress}%%\n\n" +
                                       $"> {DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture)} <\n\n" +
                                       $"倒计时已重置。";
-                _currentFates.Remove(cf);
+                _currentFateIds.Remove(cf.FateId);
+                _currentFates.RemoveAt(i);
                 _startTime = DateTime.Now;
                 continue;
             }
@@ -214,6 +230,7 @@ public unsafe partial class CounterUI : IDisposable
         try
         {
             var ag = AgentMap.Instance();
+            if (ag == null) return;
             var mapId = ag->CurrentMapId;
             var territoryId = ag->CurrentTerritoryId;
             var pos = Dalamud.Utility.MapUtil.WorldToMap(fate.Position, ag->CurrentOffsetX, ag->CurrentOffsetY);
@@ -229,16 +246,10 @@ public unsafe partial class CounterUI : IDisposable
     private void ClientState_TerritoryChanged(uint e)
     {
         _currentFates.Clear();
+        _currentFateIds.Clear();
         _startTime = DateTime.Now;
         _lastFailedFateInfo = string.Empty;
-
-        Task.Run(() =>
-        {
-            Thread.Sleep(1000);
-            return _currentFates =
-                new HashSet<IFate>(_currentFates.OrderBy(f =>
-                    f.TimeRemaining > 0 ? f.TimeRemaining : Int64.MaxValue));
-        });
+        _fateSortDueTick = Environment.TickCount64 + 1000;
     }
 
     #endregion

@@ -249,7 +249,7 @@ public sealed partial class HuntPointMacroUI
 
         var hint = key switch
         {
-            "thanks" or "joint" => "<名单> 触发人列表，兼容 <ID>@<服务器>",
+            "thanks" or "joint" => "<名单> 触发人列表，兼容 <ID>@<服务器> ｜ <共同词> 在单人时为空、≥2人时展开为「共同」（一条宏即可自动通吃）",
             "et" or "lt" or "countdown" => "<时间> 开怪时间 ｜游戏实时替换：<t> 目标  <targethpp> 血量  <pos> 位置  <hpp>",
             "current" or "unset" => "游戏实时替换：<t> 当前目标  <targethpp> 目标血量  <pos> 当前位置  <hpp> 自身血量",
             "a80" => "A 怪血量降至 80% 时自动播报（需在设置开启「自动播报」）。未选中目标时自动替为怪名、实测血量%与怪坐标旗标",
@@ -263,7 +263,7 @@ public sealed partial class HuntPointMacroUI
         };
         (string Token, string Tip)[] quickTokens = key switch
         {
-            "thanks" or "joint" => [("<名单>", "触发人列表"), ("<ID>@<服务器>", "触发人单人格式")],
+            "thanks" or "joint" => [("<名单>", "触发人列表"), ("<共同词>", "单人为空，≥2人自动展开为「共同」"), ("<ID>@<服务器>", "触发人单人格式")],
             "et" or "lt" or "countdown" => [("<时间>", "计划开怪时间"), ("<t>", "当前目标（游戏实时替换）"), ("<targethpp>", "目标血量%（游戏实时替换）"), ("<pos>", "玩家当前位置（游戏实时替换）")],
             "current" or "unset" => [("<t>", "当前目标（游戏实时替换）"), ("<targethpp>", "目标血量%（游戏实时替换）"), ("<pos>", "玩家当前位置（游戏实时替换）"), ("<hpp>", "自身血量%（游戏实时替换）")],
             "a80" => [("<t>", "当前目标（未选中时自动替换为怪名）"), ("<targethpp>", "目标血量%（未选中时自动替换实测%）"), ("<pos>", "玩家位置（未选中时自动替换怪坐标旗标）"), ("<名字>", "记录怪物名"), ("<flag>", "记录点位链接")],
@@ -344,6 +344,44 @@ public sealed partial class HuntPointMacroUI
         }
         Remember("shout-reset");
         if (_shoutStatus.Length > 0) MutedWrapped(_shoutStatus);
+        ImGui.Separator();
+        var shareW = MathF.Floor((width - spacing) / 2f);
+        if (neutral.Button("复制宏配置码", new Vector2(shareW, height)))
+        {
+            try
+            {
+                var code = HuntMacroShareCode.Export(_settings, ReadRiftMacro?.Invoke());
+                ImGui.SetClipboardText(code);
+                _shoutStatus = "已复制全部喊话宏配置码（含转站宏/堵车宏/报点/报时/感谢/狭缝）";
+            }
+            catch (Exception ex) { _shoutStatus = "复制配置码失败：" + ex.Message; }
+        }
+        if (ImGui.IsItemHovered()) TextTooltip("将全部喊话模板打包为 HHTMAC1 配置码复制到剪贴板，方便换电脑或分享。");
+        ImGui.SameLine();
+        if (neutral.Button("粘贴导入配置码", new Vector2(shareW, height)))
+        {
+            string clip = "";
+            try { clip = ImGui.GetClipboardText() ?? ""; } catch { }
+            if (HuntMacroShareCode.TryImport(clip, _settings, out var importedRift, out var importErr))
+            {
+                try
+                {
+                    if (importedRift != null) WriteRiftMacro?.Invoke(importedRift);
+                    _save();
+                    _shoutDrafts.Clear();
+                    _shoutNames.Clear();
+                    _drafts.Remove(HuntPointMacroSettings.DefaultTransferMacroId);
+                    _previewedShout = null;
+                    _shoutStatus = "已导入并保存全部喊话宏配置";
+                }
+                catch (Exception ex) { _shoutStatus = "导入保存失败：" + ex.Message; }
+            }
+            else
+            {
+                _shoutStatus = importErr;
+            }
+        }
+        if (ImGui.IsItemHovered()) TextTooltip("从剪贴板读取 HHTMAC1 配置码并覆盖保存喊话模板（不会影响自定义宏列表和车序）。");
         ImGui.PopID();
         ImGui.PopStyleVar(2);
     }

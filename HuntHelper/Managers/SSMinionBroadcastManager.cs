@@ -297,5 +297,8 @@ public sealed class SSMinionBroadcastManager : IDisposable
         _disposed = true;
         _chat.LogMessage -= OnLogMessage;
         _client.TerritoryChanged -= OnTerritoryChanged;
+        MinionAlertTriggered = null;
+        BossAlertTriggered = null;
+        ZoneChanged = null;
     }
 }

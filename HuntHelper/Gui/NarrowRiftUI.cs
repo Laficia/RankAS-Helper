@@ -434,7 +434,7 @@ internal sealed partial class NarrowRiftUI : IDisposable
             SwitchTab(nextTab);
         }
 
-        // Right-aligned live macro/travel indicator + compact S trigger HUD toggle
+        // Right-aligned live macro cancel indicator
         if (macroBusy())
         {
             var label = "取消发宏";
@@ -445,24 +445,34 @@ internal sealed partial class NarrowRiftUI : IDisposable
                     cancelMacro();
             }
         }
-        else
-        {
-            var trigLabel = config.ShowSTriggerOverlay ? "触发窗:开" : "触发窗";
-            var trigW = ImGui.CalcTextSize(trigLabel).X + 16f * scale;
-            if (TryRightAlignSameLine(trigW, 8f * scale))
-            {
-                var tone = config.ShowSTriggerOverlay ? TrainButtonTone.Accent : TrainButtonTone.Neutral;
-                if (new TrainTheme(tone).Button(trigLabel, new Vector2(trigW, 0)))
-                {
-                    config.ShowSTriggerOverlay = !config.ShowSTriggerOverlay;
-                    config.Save();
-                }
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip("开关「S 怪触发悬浮窗」（默认关闭；也可在 S 车设置或输入 /hhsc 切换）。\n开启后仅在进入对应 2.0~7.0 S 怪地图时自动显示。");
-            }
-        }
 
         ImGui.Separator();
+        DrawSharedCacheBar(scale);
+    }
+
+    private void DrawSharedCacheBar(float scale)
+    {
+        var summary = riftBucket.GetCacheSummary();
+        var timerText = summary.HasTimers
+            ? (summary.TimerWorldCount > 0 ? $"熊站计时 {summary.TimerWorldCount} 服" : "共享计时已缓存")
+            : "尚未拉取计时";
+        var ptText = summary.BearPointCount > 0
+            ? $" · 熊站排点 {summary.BearPointCount}（单点 {summary.SingleLockedCount}）"
+            : "";
+        var nestText = summary.NestObsGroupCount > 0
+            ? $" · 雀巢互补 {summary.NestObsGroupCount} 组"
+            : "";
+        var cdText = summary.CooldownSeconds > 0
+            ? $" · 冷却 {FormatCooldownShort(summary.CooldownSeconds)}"
+            : "";
+        var pauseText = (summary.BearPaused, summary.NestPaused) switch
+        {
+            (true, true) => " · 熊站/雀巢限流退避中",
+            (true, false) => " · 熊站限流退避中",
+            (false, true) => " · 雀巢限流退避中",
+            _ => ""
+        };
+        ImGui.TextDisabled($"共享缓存：{timerText}{ptText}{nestText}{cdText}{pauseText}");
     }
 
     private void DrawSpotTravelBanner(float scale)

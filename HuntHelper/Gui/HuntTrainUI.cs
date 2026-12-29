@@ -444,7 +444,7 @@ public partial class HuntTrainUI : IDisposable
         { SelectDisplayedWorld(currentWorld); return; }
         var next = worlds.FirstOrDefault(w => w.WorldID == selected)
             ?? worlds.FirstOrDefault(w => w.WorldID == currentWorld)
-            ?? worlds.OrderBy(w => _settings.HuntTrainWorldTabOrder?.IndexOf(w.WorldID) ?? int.MaxValue).First();
+            ?? worlds.OrderBy(w => { var idx = _settings.HuntTrainWorldTabOrder?.IndexOf(w.WorldID) ?? -1; return idx >= 0 ? idx : int.MaxValue; }).First();
         SelectDisplayedWorld(next.WorldID);
     }
 
@@ -738,13 +738,6 @@ public partial class HuntTrainUI : IDisposable
                     ImGuiUtil.ImGui_HoveredToolTip("默认关闭。本服当前地图（及当前分线）的 A 怪全部击杀后，自动传送到下一张图最近已解锁大水晶。战斗中会自动预存，脱战后传送；如同时开启自动播报，会先补发完下一站再传。");
                     ImGui.EndTable();
                 }
-            }
-            else
-            {
-                var showTriggerOverlay = _config.ShowSTriggerOverlay;
-                if (ImGui.Checkbox("触发悬浮窗", ref showTriggerOverlay))
-                { _config.ShowSTriggerOverlay = showTriggerOverlay; changed = true; }
-                ImGuiUtil.ImGui_HoveredToolTip("默认关闭（也可用 /hhsc 切换）。开启后仅在进入 2.0~7.0 对应 S 怪地图时自动浮现，包含农怪/采集/舍弃(鱼粉、鸟蛋、秧鸡肉)/HQ 牛排/连续危命/小异亚人数统计与 ET 月相提示。");
             }
             var convertEt = _config.ConvertEtToLocalTime;
             if (ImGui.Checkbox("ET 转换为现实时间", ref convertEt))
@@ -1135,7 +1128,8 @@ public partial class HuntTrainUI : IDisposable
         if (_pendingRestore is { } snapshot)
         {
             ImGui.TextWrapped($"恢复「{snapshot.Operation}」之前的记录？时间：{snapshot.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
-            var names = _trainManager.GetImportWorlds().ToDictionary(w => w.WorldID, w => w.WorldName);
+            var names = new Dictionary<uint, string>();
+            foreach (var w in _trainManager.GetImportWorlds()) names.TryAdd(w.WorldID, w.WorldName);
             ImGui.TextWrapped("涉及服务器：" + string.Join("、", snapshot.Worlds.Select(w => names.GetValueOrDefault(w, $"区服{w}"))));
             ImGui.TextDisabled("这些服务器在此操作之后新增或修改的记录会被替换；本模块其它服和另一模块不受影响。恢复前会再备份当前状态，可再次撤销。涉及当前服时暂停该模块录制及对应巡点。");
             ImGui.Separator();
@@ -1357,7 +1351,11 @@ public partial class HuntTrainUI : IDisposable
                     _trainActionMessage = $"已撤回并恢复：{records[prevDeadAIdx].Name}";
                 },
                 onOpenMain: () => { _huntTrainWindowVisible = true; _focusWindowRequested = true; },
-                onCancelMacro: () => _macros?.Cancel());
+                onCancelMacro: () => _macros?.Cancel(),
+                nextPreviewText: next == null ? null : (
+                    _settings.EnableTrafficMacro && (current == null || current.WorldID != next.WorldID || current.TerritoryID != next.TerritoryID)
+                        ? _macros?.PreviewTraffic(next)
+                        : _macros?.PreviewA(next)));
             return;
         }
 
@@ -1507,7 +1505,8 @@ public partial class HuntTrainUI : IDisposable
             onEditTrigger: () =>
             {
                 if (sCur != null && !sCur.Dead) EditTrigger?.Invoke(sCur);
-            });
+            },
+            nextPreviewText: sNext != null ? _macros?.PreviewNextS(sNext) : null);
     }
 
 }

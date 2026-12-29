@@ -417,8 +417,6 @@ public partial class HuntTrainUI
         else
         {
             rows.Add(new("h-link", "快捷与联动", NativeFormKind.Heading));
-            rows.Add(new("s-trigger-overlay", "触发悬浮窗", NativeFormKind.Check, _config.ShowSTriggerOverlay.ToString(),
-                Tooltip: "默认关闭（也可用 /hhsc 切换）。开启后仅在进入 2.0~7.0 对应 S 怪地图时自动浮现，包含农怪/采集/舍弃(鱼粉、鸟蛋、秧鸡肉)/HQ 牛排/连续危命/小异亚人数统计与 ET 月相提示。"));
         }
         rows.Add(new("et-to-local", "ET 转换为现实时间", NativeFormKind.Check, _config.ConvertEtToLocalTime.ToString(),
             Tooltip: "默认关闭。开启后，在聊天栏中的 ET 时间（如 ET12:00、ET1200 或独立 ET 图标）末尾附加对应的本地时间。不影响 S 车带车模式读取公屏 ET。"));
@@ -446,7 +444,6 @@ public partial class HuntTrainUI
             case "traffic-mode": if (!_isS) _settings.EnableTrafficMacro = on; else changed = false; break;
             case "auto-broadcast": if (!_isS) _settings.ATrainAutoBroadcast = on; else changed = false; break;
             case "auto-teleport-zone": if (!_isS) _settings.ATrainAutoTeleportOnZoneClear = on; else changed = false; break;
-            case "s-trigger-overlay": if (_isS) _config.ShowSTriggerOverlay = on; else changed = false; break;
             case "click-coord-map": _settings.ClickCoordOpensMap = on; break;
             case "et-to-local": _config.ConvertEtToLocalTime = on; break;
             default: changed = false; break;

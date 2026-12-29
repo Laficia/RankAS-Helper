@@ -3,13 +3,14 @@ using HuntHelper.Managers.Hunts.Models;
 using HuntHelper.Utilities;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 
 namespace HuntHelper.Gui;
 
 public sealed partial class HuntPointMacroUI
 {
-    private readonly TrainToolWindow _thanksWindow = new("填写触发人###HHSTriggerThanks", 30);
+    private readonly TrainToolWindow _thanksWindow = new("填写触发人###HHSTriggerThanks", 35);
     private readonly HuntPointMacroSettings _settings;
     private HuntFinderWorldCatalog _thanksCatalog = HuntFinderWorldCatalog.Empty;
     private string _thanksStatus = "";
@@ -20,21 +21,31 @@ public sealed partial class HuntPointMacroUI
     internal Func<string, Func<bool>, string>? SendBoundThanks { get; set; }
 
     private sealed record LeaderThanksPreview(HuntTrainMob Mob, IReadOnlyList<HuntTrigger> People,
-        string Template, string Command, string Error)
+        string SingleTemplate, string JointTemplate, bool AutoSplit, string Command, string Error)
     {
-        internal bool Matches(HuntTrainMob? selected, string template) =>
-            ReferenceEquals(Mob, selected) && Mob.MatchesTriggers(People) && Template == template;
+        internal bool Matches(HuntTrainMob? selected, string singleTpl, string jointTpl, bool autoSplit) =>
+            ReferenceEquals(Mob, selected) && Mob.MatchesTriggers(People) &&
+            SingleTemplate == singleTpl && JointTemplate == jointTpl && AutoSplit == autoSplit;
     }
 
     private LeaderThanksPreview? _leaderPreview;
     private HuntTrainMob? _editingTrigger;
     private IReadOnlyList<HuntTrigger> _beforeEdit = [];
     private readonly List<HuntTrigger> _triggerDrafts = [];
-    private int _focusTriggerRow = -1;
+    private string _triggerInput = "";
+    private uint _triggerInputWorldId;
+    private string _triggerInputWorldName = "";
+    private bool _focusTriggerInput;
     private bool _clearedRoster;
     private string _draftError = "";
     private int _editSession;
     private bool _hasThanksCatalog;
+    private readonly Dictionary<string, float> _thanksCardHeights = new(StringComparer.Ordinal);
+
+    private static readonly Vector4 AccentPurple = new(0.55f, 0.36f, 0.96f, 1f);
+    private static readonly Vector4 AccentGreen = new(0.13f, 0.77f, 0.37f, 1f);
+    private static readonly Vector4 AccentAmber = new(0.96f, 0.62f, 0.04f, 1f);
+    private static readonly Vector4 AccentRed = new(0.94f, 0.27f, 0.27f, 1f);
 
     private void RefreshThanksCatalog()
     {
@@ -54,14 +65,19 @@ public sealed partial class HuntPointMacroUI
         _triggerDrafts.Clear();
         _thanksStatus = "";
         _clearedRoster = false;
+        _triggerInput = "";
+        var defaultWorld = WithCheckedWorld(new("", mob.WorldID, mob.WorldName));
+        _triggerInputWorldId = defaultWorld.WorldId;
+        _triggerInputWorldName = defaultWorld.WorldName;
         foreach (var person in _beforeEdit)
-            _triggerDrafts.Add(WithCheckedWorld(person));
-        if (_triggerDrafts.Count == 0)
         {
-            _triggerDrafts.Add(EmptyTrigger(mob));
-            FillTriggerFromTarget(0, silent: true);
+            var checkedPerson = WithCheckedWorld(person);
+            if (checkedPerson.WorldId != 0 && !string.IsNullOrWhiteSpace(checkedPerson.Name))
+                _triggerDrafts.Add(checkedPerson);
         }
-        _focusTriggerRow = 0;
+        if (_triggerDrafts.Count == 0)
+            TryAddTriggerFromTarget(silent: true);
+        _focusTriggerInput = true;
         _draftError = ValidateTriggerDrafts();
         _editSession++;
         _thanksWindow.Toggle();
@@ -73,7 +89,8 @@ public sealed partial class HuntPointMacroUI
         _editingTrigger = null;
         _beforeEdit = [];
         _triggerDrafts.Clear();
-        _focusTriggerRow = -1;
+        _triggerInput = "";
+        _focusTriggerInput = false;
         _clearedRoster = false;
     }
 
@@ -99,33 +116,27 @@ public sealed partial class HuntPointMacroUI
     private LeaderThanksPreview BuildLeaderPreview(HuntTrainMob mob)
     {
         if (!_hasThanksCatalog) RefreshThanksCatalog();
-        var template = _settings.TriggerThanksTemplate;
+        var singleTpl = _settings.TriggerThanksTemplate;
+        var jointTpl = _settings.JointThanksTemplate;
+        var autoSplit = _settings.AutoSplitThanksOverLimit;
         var people = mob.GetTriggers();
         string command = "", error = "";
-        if (people.Count == 0) error = "该记录尚未填写触发人";
-        else if (people.Count > 1)
-            HuntTriggerThanks.TryRenderStandard(template, people, _thanksCatalog, out command, out error);
+        if (people.Count == 0)
+            error = "该记录尚未填写触发人";
         else
-        {
-            var binding = people[0];
-            if (_thanksCatalog.Find(binding.WorldId)?.WorldName != binding.WorldName)
-                error = "触发人服务器信息有变，请重新选择。";
-            else HuntTriggerThanks.TryRender(template, binding.Name, _thanksCatalog, binding.WorldId, out command, out error);
-        }
-        return new(mob, people, template, command, error);
+            HuntTriggerThanks.TryBuildAutoCommands(singleTpl, jointTpl, people, _thanksCatalog, autoSplit, out command, out error, out _, out _);
+        return new(mob, people, singleTpl, jointTpl, autoSplit, command, error);
     }
 
     // Never use the function window's selection or draft as the current station.
     internal (bool CanThank, string Preview) LeaderThanksState(HuntTrainMob mob)
     {
         if (ReferenceEquals(mob, _editingTrigger)) return (false, "请先保存或取消触发人编辑。");
-        if (_leaderPreview?.Matches(mob, _settings.TriggerThanksTemplate) != true)
+        if (_leaderPreview?.Matches(mob, _settings.TriggerThanksTemplate, _settings.JointThanksTemplate, _settings.AutoSplitThanksOverLimit) != true)
             _leaderPreview = BuildLeaderPreview(mob);
-        if (_leaderPreview.People.Count > 1 && _thanksWindow.IsOpen)
-            return (false, "请先关闭触发人窗口。");
-        if (_leaderPreview.Command.Length == 0 && _leaderPreview.People.Count <= 1) return (false, _leaderPreview.Error);
+        if (_leaderPreview.Command.Length == 0) return (false, _leaderPreview.Error);
         if (SendBoundThanks == null) return (false, "发送接口尚未就绪。");
-        return (!_busy(), _leaderPreview.Command.Length == 0 ? _leaderPreview.Error : _leaderPreview.Command);
+        return (!_busy(), _leaderPreview.Command);
     }
 
     internal string ThankLeader(HuntTrainMob mob, Func<bool> stillCurrent)
@@ -138,18 +149,40 @@ public sealed partial class HuntPointMacroUI
 
     private string SubmitThanks(LeaderThanksPreview panel, Func<bool> stillCurrent)
     {
-        if (panel.People.Count > 1)
-        {
-            OpenThanksChoices(panel.Mob, stillCurrent);
-            return "请选择感谢方式。";
-        }
-        var person = panel.People[0];
-        bool Current() => stillCurrent() && panel.Matches(panel.Mob, _settings.TriggerThanksTemplate) &&
-            _thanksCatalog.Find(person.WorldId)?.WorldName == person.WorldName;
+        // One-click auto dispatch: never force the user to choose single vs joint!
+        bool Current() => stillCurrent() && panel.Matches(panel.Mob,
+            _settings.TriggerThanksTemplate, _settings.JointThanksTemplate, _settings.AutoSplitThanksOverLimit);
         return SendBoundThanks!(panel.Command, Current);
     }
 
-    private void FillTriggerFromTarget(int index, bool silent = false)
+    private bool TryAddTriggerPerson(HuntTrigger person, bool silent = false)
+    {
+        var checkedPerson = WithCheckedWorld(person);
+        if (checkedPerson.WorldId == 0 || string.IsNullOrWhiteSpace(checkedPerson.Name))
+        {
+            if (!silent) _thanksStatus = "请填写有效的角色名并确认原属服务器。";
+            return false;
+        }
+        if (!HuntTriggerThanks.TryValidateRecipient(checkedPerson.Name, _thanksCatalog, checkedPerson.WorldId,
+                out var verifiedWorld, out var err) || verifiedWorld != checkedPerson.WorldName)
+        {
+            if (!silent) _thanksStatus = err.Length > 0 ? err : "请重新选择原属服务器。";
+            return false;
+        }
+        var clean = new HuntTrigger(checkedPerson.Name.Trim(), checkedPerson.WorldId, verifiedWorld);
+        if (_triggerDrafts.Any(d => HuntPointMacroSettings.SameTrigger(d, clean)))
+        {
+            if (!silent) _thanksStatus = $"「{clean.Label}」已在名单中。";
+            return false;
+        }
+        _triggerDrafts.Add(clean);
+        _clearedRoster = false;
+        _thanksStatus = "";
+        _draftError = ValidateTriggerDrafts();
+        return true;
+    }
+
+    private void TryAddTriggerFromTarget(bool silent = false)
     {
         try
         {
@@ -161,12 +194,37 @@ public sealed partial class HuntPointMacroUI
             if (!HuntTriggerThanks.TryValidateRecipient(player.Name, _thanksCatalog, player.WorldId,
                     out var worldName, out _) || worldName != player.WorldName)
             {
-                if (!silent) _thanksStatus = "无法确认目标的角色名或原属服务器，请手动填写。";
+                if (!silent) _thanksStatus = "无法确认目标的角色名或原属服务器，请手动输入。";
                 return;
             }
-            SetTriggerDraft(index, new(player.Name.Trim(), player.WorldId, worldName));
+            TryAddTriggerPerson(new(player.Name.Trim(), player.WorldId, worldName), silent);
         }
         catch (Exception) { if (!silent) _thanksStatus = "目标已失效，请重新选择玩家。"; }
+    }
+
+    private void TryCommitInputLine()
+    {
+        var raw = _triggerInput.Trim();
+        if (raw.Length == 0) return;
+        if (HuntTriggerThanks.TryParseNameAndWorld(raw, _thanksCatalog, out var parsedName, out var parsedWid, out var parsedWorld))
+        {
+            if (TryAddTriggerPerson(new(parsedName, parsedWid, parsedWorld)))
+            {
+                _triggerInput = "";
+                _focusTriggerInput = true;
+            }
+            return;
+        }
+        if (_triggerInputWorldId != 0 && !string.IsNullOrEmpty(_triggerInputWorldName))
+        {
+            if (TryAddTriggerPerson(new(raw, _triggerInputWorldId, _triggerInputWorldName)))
+            {
+                _triggerInput = "";
+                _focusTriggerInput = true;
+            }
+            return;
+        }
+        _thanksStatus = "未识别服务器，请输入「角色名@服务器」或在右侧选择服务器后点击 +";
     }
 
     // A reassigned world ID must not silently switch a saved player's home world.
@@ -176,22 +234,13 @@ public sealed partial class HuntPointMacroUI
 
     private HuntTrigger EmptyTrigger(HuntTrainMob mob) => WithCheckedWorld(new("", mob.WorldID, mob.WorldName));
 
-    private void SetTriggerDraft(int index, HuntTrigger person)
-    {
-        _triggerDrafts[index] = person;
-        _clearedRoster = false;
-        _thanksStatus = "";
-        _draftError = ValidateTriggerDrafts();
-    }
-
     private void ClearTriggerDrafts(HuntTrainMob mob)
     {
         _triggerDrafts.Clear();
-        _triggerDrafts.Add(EmptyTrigger(mob));
-        _focusTriggerRow = 0;
+        _triggerInput = "";
         _clearedRoster = _beforeEdit.Count > 0;
         _thanksStatus = _clearedRoster ? "已清空，保存后生效。" : "";
-        _draftError = ValidateTriggerDrafts();
+        _draftError = "";
         _editSession++;
     }
 
@@ -218,135 +267,315 @@ public sealed partial class HuntPointMacroUI
     {
         if (_editingTrigger is not { } mob) return;
         ImGui.PushID(_editSession);
+
         var font = ImGui.GetFontSize();
+        var scale = MathF.Max(0.85f, font / 14f);
         var style = ImGui.GetStyle();
         var gap = style.ItemSpacing.X;
-        var padding = style.FramePadding.X * 2;
-        var available = ImGui.GetContentRegionAvail().X;
-        var left = ImGui.GetCursorPosX();
-        var right = left + available;
-        const string add = "+ 添加";
-        const string managePresets = "预填管理";
-        var addWidth = ImGui.CalcTextSize(add).X + padding;
-        var manageWidth = ImGui.CalcTextSize(managePresets).X + padding;
-        var rightGroupWidth = addWidth + manageWidth + gap;
-        ImGui.AlignTextToFramePadding();
-        ImGui.PushTextWrapPos(Math.Max(left + font * 5, right - rightGroupWidth - gap));
-        ImGui.TextUnformatted(Station(mob));
-        ImGui.PopTextWrapPos();
-        if (available > rightGroupWidth + gap + font * 5) ImGui.SameLine(right - rightGroupWidth);
-        if (new TrainTheme(TrainButtonTone.Ghost).Button(managePresets))
-            ToggleTriggerPresetsWindow();
-        if (ImGui.IsItemHovered()) TextTooltip("打开预填触发管理模块：自定义常用触发顺序与管理历史记录。");
-        ImGui.SameLine();
-        ImGui.BeginDisabled(_draftError.Length > 0);
-        if (new TrainTheme(TrainButtonTone.Row).Button(add))
-        {
-            _focusTriggerRow = _triggerDrafts.Count;
-            _triggerDrafts.Add(EmptyTrigger(mob));
-            _thanksStatus = "";
-            _draftError = ValidateTriggerDrafts();
-        }
-        Remember("trigger-add");
-        ImGui.EndDisabled();
-        ImGui.Separator();
+        var pad = style.FramePadding.X * 2f;
+        var avail = ImGui.GetContentRegionAvail().X;
+        var cardBg = TrainTheme.Color(ImGuiCol.FrameBg) with { W = 0.36f };
+        var cardBorder = TrainTheme.Color(ImGuiCol.Border) with { W = 0.55f };
 
-        var rowHeight = ImGui.GetFrameHeightWithSpacing();
-        var maxRows = Math.Clamp((int)(ImGui.GetMainViewport().WorkSize.Y * .48f / rowHeight), 2, 6);
-        var scroll = _triggerDrafts.Count > maxRows;
-        var area = available - (scroll ? style.ScrollbarSize : 0);
-        var removeWidth = ImGui.CalcTextSize("移除").X + padding;
-        var worldWidth = MathF.Ceiling(font * 5 + padding + ImGui.GetFrameHeight());
-        var target = area >= worldWidth + removeWidth + font * 12 + padding + 3 * gap ? "使用当前目标" : "目标";
-        var targetWidth = ImGui.CalcTextSize(target).X + padding;
-        var nameWidth = MathF.Floor(area - worldWidth - targetWidth - removeWidth - 3 * gap);
-        var stacked = nameWidth < font * 5;
-        if (stacked)
+        // ── Header: Station subtitle + auto mode badge + 预填管理 ──
+        var modeCount = _triggerDrafts.Count;
+        var modeLabel = modeCount >= 2 ? $"共同 · {modeCount}人" : modeCount == 1 ? "单人 · 1人" : "未选";
+        var modeCol = modeCount >= 2 ? AccentPurple : modeCount == 1 ? AccentGreen : new Vector4(0.38f, 0.42f, 0.50f, 0.90f);
+        const string managePresets = "预填管理";
+        var badgeW = ImGui.CalcTextSize(modeLabel).X + 14f * scale;
+        var manageW = ImGui.CalcTextSize(managePresets).X + pad + 4f * scale;
+        var rightHeaderW = badgeW + manageW + gap;
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(TrainTheme.Color(ImGuiCol.TextDisabled), Station(mob));
+        if (avail > rightHeaderW + font * 6)
+            ImGui.SameLine(ImGui.GetCursorPosX() + avail - rightHeaderW);
+        else
+            ImGui.Spacing();
+        DrawThanksPillBadge(modeLabel, modeCol, scale);
+        ImGui.SameLine(0, gap);
+        if (new TrainTheme(TrainButtonTone.Ghost).Button(managePresets, new Vector2(manageW, 0)))
+            ToggleTriggerPresetsWindow();
+        if (ImGui.IsItemHovered()) TextTooltip("打开预填触发管理：自定义常用触发顺序与管理历史记录。");
+
+        ImGui.Spacing();
+
+        // ── Card 1: 已选触发人 (Plan A chips + quick input) ──
+        DrawThanksCardFrame("##ThanksSelectedCard", cardBg, cardBorder, scale, () =>
         {
-            nameWidth = MathF.Max(1, area);
-            worldWidth = MathF.Max(1, area - targetWidth - removeWidth - 2 * gap);
-        }
-        if (!stacked)
-        {
-            ImGui.TextDisabled("角色名");
-            ImGui.SameLine(left + nameWidth + gap);
-            ImGui.TextDisabled("原属服务器");
-        }
-        int remove = -1;
-        bool enter = false;
-        bool draw = !scroll || ImGui.BeginChild("##TriggerRows",
-            new Vector2(0, maxRows * rowHeight * (stacked ? 2 : 1)), false, ImGuiWindowFlags.AlwaysVerticalScrollbar);
-        if (draw)
-        {
-            for (var i = 0; i < _triggerDrafts.Count; i++)
+            ImGui.TextUnformatted("已选触发人");
+            ImGui.Spacing();
+
+            // Purple removable chips + [+ 当前目标]
+            var innerW = ImGui.GetContentRegionAvail().X;
+            var cursorX = 0f;
+            int removeIdx = -1, moveFrom = -1, moveTo = -1;
+            for (int i = 0; i < _triggerDrafts.Count; i++)
             {
-                ImGui.PushID(i);
-                var person = _triggerDrafts[i];
-                var name = person.Name;
-                ImGui.SetNextItemWidth(nameWidth);
-                bool focus = _focusTriggerRow == i;
-                if (focus)
+                var p = _triggerDrafts[i];
+                var chipText = $"{p.Label}  ×";
+                var chipW = ImGui.CalcTextSize(chipText).X + 14f * scale;
+                if (cursorX > 0 && cursorX + chipW > innerW) cursorX = 0f;
+                else if (cursorX > 0) ImGui.SameLine(0, 5f * scale);
+
+                ImGui.PushID($"Chip_{i}");
+                ImGui.PushStyleColor(ImGuiCol.Button, AccentPurple with { W = 0.28f });
+                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, AccentPurple with { W = 0.46f });
+                ImGui.PushStyleColor(ImGuiCol.ButtonActive, AccentPurple with { W = 0.62f });
+                ImGui.PushStyleColor(ImGuiCol.Border, AccentPurple with { W = 0.72f });
+                ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 10f * scale);
+                ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 1f);
+                if (ImGui.SmallButton(chipText)) removeIdx = i;
+                ImGui.PopStyleVar(2);
+                ImGui.PopStyleColor(4);
+
+                if (ImGui.IsItemHovered())
+                    TextTooltip("左键移除 · 右键调整先后顺序");
+                if (ImGui.BeginPopupContextItem($"##ChipCtx_{i}"))
                 {
-                    ImGui.SetKeyboardFocusHere();
-                    _focusTriggerRow = -1;
+                    if (ImGui.MenuItem("前移", "", false, i > 0)) { moveFrom = i; moveTo = i - 1; }
+                    if (ImGui.MenuItem("后移", "", false, i < _triggerDrafts.Count - 1)) { moveFrom = i; moveTo = i + 1; }
+                    ImGui.Separator();
+                    if (ImGui.MenuItem("移除")) removeIdx = i;
+                    ImGui.EndPopup();
                 }
-                if (ImGui.InputTextWithHint("##TriggerName", "角色名（ID 服 / 服 ID）", ref name, 128))
-                {
-                    if (HuntTriggerThanks.TryParseNameAndWorld(name, _thanksCatalog, out var parsedName, out var parsedWid, out var parsedWorld))
-                    {
-                        SetTriggerDraft(i, new(parsedName, parsedWid, parsedWorld));
-                        _thanksStatus = $"已识别：{parsedName}@{parsedWorld}";
-                    }
-                    else
-                    {
-                        SetTriggerDraft(i, person with { Name = name });
-                    }
-                }
-                enter |= ImGui.IsItemDeactivated() && (ImGui.IsKeyPressed(ImGuiKey.Enter) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter));
-                Remember("trigger-name:" + i);
-                if (!stacked) ImGui.SameLine();
-                DrawTriggerWorld(i, worldWidth);
-                ImGui.SameLine();
-                if (ImGui.Button(target, new Vector2(targetWidth, 0))) FillTriggerFromTarget(i);
-                Remember("trigger-target:" + i);
-                if (ImGui.IsItemHovered()) TextTooltip("将当前目标的角色名和原属服务器填到这一行。");
-                ImGui.SameLine();
-                ImGui.BeginDisabled(_triggerDrafts.Count == 1 && person.Name.Length == 0 && (_beforeEdit.Count == 0 || _clearedRoster));
-                if (ImGui.Button("移除", new Vector2(removeWidth, 0))) remove = i;
-                Remember("trigger-remove:" + i);
-                if (scroll && focus) ImGui.SetScrollHereY(i == 0 ? 0 : 1);
-                ImGui.EndDisabled();
                 ImGui.PopID();
+                cursorX += chipW + 5f * scale;
             }
-        }
-        if (scroll) ImGui.EndChild();
-        if (remove >= 0)
-        {
-            if (_triggerDrafts.Count == 1) ClearTriggerDrafts(mob);
-            else
+
+            const string targetBtnLbl = "+ 当前目标";
+            var targetBtnW = ImGui.CalcTextSize(targetBtnLbl).X + 14f * scale;
+            if (cursorX > 0 && cursorX + targetBtnW <= innerW)
+                ImGui.SameLine(0, 5f * scale);
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 10f * scale);
+            if (ImGui.SmallButton(targetBtnLbl)) TryAddTriggerFromTarget();
+            ImGui.PopStyleVar();
+            Remember("trigger-target:0");
+            if (ImGui.IsItemHovered()) TextTooltip("将游戏中当前选中的玩家加入触发名单。");
+
+            if (removeIdx >= 0)
             {
-                _triggerDrafts.RemoveAt(remove);
-                _thanksStatus = "";
+                _triggerDrafts.RemoveAt(removeIdx);
+                _clearedRoster = _triggerDrafts.Count == 0 && _beforeEdit.Count > 0;
                 _draftError = ValidateTriggerDrafts();
-                // A different player now occupies the old row index. Retire its input state.
-                _editSession++;
+                _thanksStatus = "";
+            }
+            else if (moveFrom >= 0 && moveTo >= 0)
+            {
+                var moved = _triggerDrafts[moveFrom];
+                _triggerDrafts.RemoveAt(moveFrom);
+                _triggerDrafts.Insert(moveTo, moved);
+                _thanksStatus = "";
+            }
+
+            ImGui.Spacing();
+
+            // Input line: "输入角色名@服务器 按回车" + optional world picker fallback when no separator is typed
+            var needsWorldFallback = _triggerInput.Trim().Length > 0 &&
+                !HuntTriggerThanks.TryParseNameAndWorld(_triggerInput, _thanksCatalog, out _, out _, out _);
+            var addW = needsWorldFallback ? ImGui.CalcTextSize("+").X + pad + 6f * scale : 0f;
+            var worldW = needsWorldFallback ? MathF.Ceiling(font * 5.2f + pad + ImGui.GetFrameHeight()) : 0f;
+            var inputW = MathF.Max(100f, ImGui.GetContentRegionAvail().X - (needsWorldFallback ? worldW + addW + gap * 2f : 0f));
+
+            ImGui.SetNextItemWidth(inputW);
+            if (_focusTriggerInput)
+            {
+                ImGui.SetKeyboardFocusHere();
+                _focusTriggerInput = false;
+            }
+            var enterAdd = ImGui.InputTextWithHint("##TriggerQuickInput", "输入角色名@服务器 按回车（支持 ID 服 / 服 ID）", ref _triggerInput, 128, ImGuiInputTextFlags.EnterReturnsTrue);
+            Remember("trigger-name:0");
+            if (enterAdd) TryCommitInputLine();
+
+            if (needsWorldFallback)
+            {
+                ImGui.SameLine(0, gap);
+                DrawInputWorldCombo(worldW);
+                ImGui.SameLine(0, gap);
+                if (new TrainTheme(TrainButtonTone.Row).Button("+##AddInputTrig", new Vector2(addW, 0)))
+                    TryCommitInputLine();
+            }
+        });
+
+        ImGui.Spacing();
+
+        // ── Card 2: 快捷添加 (Plan A 常用 / 最近 chips) ──
+        var hasQuick = (_settings.TriggerPresets?.Count ?? 0) > 0 || (_settings.TriggerHistory?.Count ?? 0) > 0;
+        if (hasQuick)
+        {
+            DrawThanksCardFrame("##ThanksQuickCard", cardBg, cardBorder, scale, () =>
+            {
+                ImGui.TextUnformatted("快捷添加");
+                DrawQuickPickStripInThanks(scale);
+            });
+            ImGui.Spacing();
+        }
+
+        // ── Card 3: 拟真喊话预览 + UTF-8 字节进度条 (Plan E!) ──
+        var autoSplit = _settings.AutoSplitThanksOverLimit;
+        string previewCmd = "";
+        string previewErr = "";
+        int msgCount = 0;
+        int maxLineBytes = 0;
+        if (_triggerDrafts.Count > 0)
+        {
+            HuntTriggerThanks.TryBuildAutoCommands(
+                _settings.TriggerThanksTemplate, _settings.JointThanksTemplate,
+                _triggerDrafts, _thanksCatalog, autoSplit,
+                out previewCmd, out previewErr, out msgCount, out maxLineBytes);
+        }
+
+        var isOverSafe = maxLineBytes > HuntTriggerThanks.SafeLineBytes;
+        var isSplit = msgCount > 1;
+        var barColor = previewErr.Length > 0 ? AccentRed
+            : (isSplit || isOverSafe) ? AccentAmber
+            : (_triggerDrafts.Count > 0 ? AccentGreen : new Vector4(0.40f, 0.44f, 0.52f, 0.70f));
+
+        DrawThanksCardFrame("##ThanksPreviewCard", cardBg, cardBorder, scale, () =>
+        {
+            ImGui.TextUnformatted("发送预览");
+            ImGui.Spacing();
+
+            // Chat-box styled dark preview box with colored left accent bar
+            var pPad = new Vector2(10f, 7f) * scale;
+            ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.07f, 0.08f, 0.11f, 0.86f));
+            ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.22f, 0.26f, 0.34f, 0.70f));
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, pPad);
+            var previewText = _triggerDrafts.Count == 0
+                ? "请先添加至少 1 位触发人"
+                : (previewErr.Length > 0 ? previewErr : previewCmd);
+            var textLines = previewText.Count(c => c == '\n') + 1;
+            var boxH = MathF.Max(font * 2.2f + pPad.Y * 2f, MathF.Min(font * 5.2f, font * (textLines * 1.4f + 0.8f) + pPad.Y * 2f));
+            if (ImGui.BeginChild("##ThanksChatBox", new Vector2(-1, boxH), true))
+            {
+                var start = ImGui.GetWindowPos();
+                ImGui.GetWindowDrawList().AddRectFilled(
+                    start + new Vector2(2f, 4f * scale),
+                    start + new Vector2(5f * scale, ImGui.GetWindowHeight() - 4f * scale),
+                    ImGui.GetColorU32(barColor), 2f * scale);
+                ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 4f * scale);
+                ImGui.PushTextWrapPos(0);
+                if (_triggerDrafts.Count > 0 && previewErr.Length == 0)
+                {
+                    var parts = previewCmd.Split('\n');
+                    for (int li = 0; li < parts.Length; li++)
+                    {
+                        var line = parts[li];
+                        var sp = line.IndexOf(' ');
+                        if (sp > 0 && line.StartsWith('/'))
+                        {
+                            ImGui.TextColored(new Vector4(0.98f, 0.62f, 0.24f, 1f), "[喊话]");
+                            ImGui.SameLine(0, 4f * scale);
+                            ImGui.TextUnformatted(line[(sp + 1)..]);
+                        }
+                        else
+                        {
+                            ImGui.TextUnformatted(line);
+                        }
+                    }
+                }
+                else
+                {
+                    ImGui.TextColored(previewErr.Length > 0 ? AccentRed : TrainTheme.Color(ImGuiCol.TextDisabled), previewText);
+                }
+                ImGui.PopTextWrapPos();
+            }
+            ImGui.EndChild();
+            ImGui.PopStyleVar();
+            ImGui.PopStyleColor(2);
+
+            ImGui.Spacing();
+
+            // UTF-8 byte progress bar
+            var frac = Math.Clamp(maxLineBytes / (float)HuntTriggerThanks.HardLineBytes, 0f, 1f);
+            var barH = 5f * scale;
+            var barW = ImGui.GetContentRegionAvail().X;
+            var bPos = ImGui.GetCursorScreenPos();
+            var bDraw = ImGui.GetWindowDrawList();
+            bDraw.AddRectFilled(bPos, bPos + new Vector2(barW, barH), ImGui.GetColorU32(new Vector4(0.18f, 0.21f, 0.28f, 0.90f)), barH * 0.5f);
+            if (frac > 0.002f)
+                bDraw.AddRectFilled(bPos, bPos + new Vector2(barW * frac, barH), ImGui.GetColorU32(barColor), barH * 0.5f);
+            ImGui.Dummy(new Vector2(barW, barH));
+
+            var byteNote = _triggerDrafts.Count == 0
+                ? $"长度：0 / {HuntTriggerThanks.HardLineBytes} 字节"
+                : isSplit
+                    ? $"单行最长：{maxLineBytes} / {HuntTriggerThanks.HardLineBytes} 字节（已自动拆成 {msgCount} 条发送）"
+                    : $"长度：{maxLineBytes} / {HuntTriggerThanks.HardLineBytes} 字节（1条可发完）";
+            ImGui.TextDisabled(byteNote);
+            ImGui.SameLine(0, 12f * scale);
+            var splitPref = _settings.AutoSplitThanksOverLimit;
+            if (ImGui.Checkbox("超长自动拆分", ref splitPref))
+            {
+                _settings.AutoSplitThanksOverLimit = splitPref;
+                _save();
+            }
+            if (ImGui.IsItemHovered())
+                TextTooltip("超过 FF14 单条 500 字节上限时，自动按触发名单拆成多条 /sh 依次发出。");
+
+            ImGui.TextDisabled("1人自动切单人，2人以上自动切共同触发 · 一条宏发出");
+        });
+
+        ImGui.Spacing();
+
+        // ── Bottom Actions: [清空名单]     [取消] [保存] [保存并感谢] ──
+        var validSave = _clearedRoster || _draftError.Length == 0;
+        var canSendNow = validSave && _triggerDrafts.Count > 0 && previewErr.Length == 0 && SendBoundThanks != null && !_busy();
+
+        ImGui.BeginDisabled(_clearedRoster || (_triggerDrafts.Count == 0 && _beforeEdit.Count == 0));
+        var clearClicked = ImGui.Button("清空名单");
+        Remember("trigger-clear");
+        ImGui.EndDisabled();
+
+        var cancelW = MathF.Max(ImGui.CalcTextSize("取消").X + pad, font * 3.8f);
+        var saveW = MathF.Max(ImGui.CalcTextSize("保存").X + pad, font * 3.8f);
+        var saveSendW = MathF.Max(ImGui.CalcTextSize("保存并感谢").X + pad, font * 6.0f);
+        var rightBtnsW = cancelW + saveW + saveSendW + gap * 2f;
+        var rightStart = ImGui.GetWindowContentRegionMax().X - rightBtnsW;
+        if (rightStart >= ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X + gap)
+            ImGui.SameLine(rightStart);
+
+        var cancelClicked = new TrainTheme(TrainButtonTone.Neutral).Button("取消", new Vector2(cancelW, 0));
+        Remember("trigger-cancel");
+        ImGui.SameLine(0, gap);
+        ImGui.BeginDisabled(!validSave);
+        var saveClicked = new TrainTheme(TrainButtonTone.Accent).Button("保存", new Vector2(saveW, 0));
+        Remember("trigger-save");
+        ImGui.EndDisabled();
+        ImGui.SameLine(0, gap);
+        ImGui.BeginDisabled(!canSendNow);
+        ImGui.PushStyleColor(ImGuiCol.Button, AccentGreen with { W = 0.88f });
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, AccentGreen);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.09f, 0.60f, 0.28f, 1f));
+        var saveAndThankClicked = ImGui.Button("保存并感谢", new Vector2(saveSendW, 0));
+        ImGui.PopStyleColor(3);
+        ImGui.EndDisabled();
+
+        if (cancelClicked || ImGui.IsKeyPressed(ImGuiKey.Escape)) CloseThanks();
+        else if (clearClicked) ClearTriggerDrafts(mob);
+        else if (saveAndThankClicked && canSendNow)
+        {
+            var recipients = _triggerDrafts.ToArray();
+            if (CommitTriggerCore(mob, recipients, closeWindow: true))
+            {
+                _thanksStatus = SendBoundThanks!(previewCmd, () => ReferenceEquals(_selectedSMob?.Invoke(), mob) || true);
             }
         }
-        DrawQuickPickStripInThanks(MathF.Max(0.85f, font / 14f));
-        ImGui.Separator();
-        DrawBoundEditor(mob, enter);
+        else if (saveClicked && validSave)
+        {
+            CommitTrigger(mob, _clearedRoster ? [] : _triggerDrafts.ToArray());
+        }
+
+        if (_thanksStatus.Length > 0 && _thanksWindow.IsOpen) MutedWrapped(_thanksStatus);
+        else if (_draftError.Length > 0 && _thanksWindow.IsOpen && !_clearedRoster) MutedWrapped(_draftError);
+
         ImGui.PopID();
-        if (!_thanksWindow.IsOpen) return;
-        if (_thanksStatus.Length > 0) MutedWrapped(_thanksStatus);
-        else if (_draftError.Length > 0 && !_clearedRoster && (_triggerDrafts.Count > 1 || _triggerDrafts[0].Name.Length > 0))
-            MutedWrapped(_draftError);
     }
 
-    private void DrawTriggerWorld(int index, float width)
+    private void DrawInputWorldCombo(float width)
     {
-        var person = _triggerDrafts[index];
         ImGui.SetNextItemWidth(width);
-        if (ImGui.BeginCombo("##TriggerWorld", person.WorldId == 0 ? "选择服务器" : person.WorldName, ImGuiComboFlags.HeightLarge))
+        if (ImGui.BeginCombo("##TriggerInputWorld", _triggerInputWorldId == 0 ? "选择服务器" : _triggerInputWorldName, ImGuiComboFlags.HeightLarge))
         {
             foreach (var group in _thanksCatalog.DataCenters)
             {
@@ -356,62 +585,74 @@ public sealed partial class HuntPointMacroUI
                 ImGui.TextDisabled(group);
                 foreach (var choice in choices)
                 {
-                    bool selected = person.WorldId == choice.WorldID;
+                    bool selected = _triggerInputWorldId == choice.WorldID;
                     if (ImGui.Selectable(choice.WorldName, selected))
-                        SetTriggerDraft(index, new(person.Name, choice.WorldID, choice.WorldName));
+                    {
+                        _triggerInputWorldId = choice.WorldID;
+                        _triggerInputWorldName = choice.WorldName;
+                    }
                     Remember("thanks-world:" + choice.WorldID);
                     if (selected) ImGui.SetItemDefaultFocus();
                 }
             }
             ImGui.EndCombo();
         }
-        Remember("trigger-world:" + index);
+        Remember("trigger-world:0");
     }
 
-    private void DrawBoundEditor(HuntTrainMob mob, bool enter)
+    private static void DrawThanksPillBadge(string text, Vector4 bg, float scale)
     {
-        var style = ImGui.GetStyle();
-        var gap = style.ItemSpacing.X;
-        var right = ImGui.GetWindowContentRegionMax().X;
-        var width = MathF.Max(ImGui.CalcTextSize("保存").X + style.FramePadding.X * 2, ImGui.GetFontSize() * 3.5f);
-        var valid = _clearedRoster || _draftError.Length == 0;
-        ImGui.BeginDisabled(_clearedRoster || _triggerDrafts.Count == 1 && _triggerDrafts[0].Name.Length == 0 && _beforeEdit.Count == 0);
-        var clear = ImGui.Button("清空名单");
-        Remember("trigger-clear");
-        ImGui.EndDisabled();
-        var x = right - width * 2 - gap;
-        if (x >= ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X + gap) ImGui.SameLine(x);
-        var cancel = ImGui.Button("取消", new Vector2(width, 0));
-        Remember("trigger-cancel");
-        ImGui.SameLine();
-        ImGui.BeginDisabled(!valid);
-        bool save = new TrainTheme(TrainButtonTone.Accent).Button("保存", new Vector2(width, 0)) || enter;
-        Remember("trigger-save");
-        ImGui.EndDisabled();
-        if (cancel || ImGui.IsKeyPressed(ImGuiKey.Escape)) CloseThanks();
-        else if (clear) ClearTriggerDrafts(mob);
-        else if (valid && save)
-            CommitTrigger(mob, _clearedRoster ? [] : _triggerDrafts.ConvertAll(p => p with { Name = p.Name.Trim() }).ToArray());
+        var pad = new Vector2(8f, 3f) * scale;
+        var sz = ImGui.CalcTextSize(text) + pad * 2f;
+        var pos = ImGui.GetCursorScreenPos();
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(pos, pos + sz, ImGui.GetColorU32(bg), sz.Y * 0.5f);
+        draw.AddText(pos + pad, ImGui.GetColorU32(Vector4.One), text);
+        ImGui.Dummy(sz);
     }
 
-    private void CommitTrigger(HuntTrainMob mob, HuntTrigger[] recipients)
+    private void DrawThanksCardFrame(string id, Vector4 bg, Vector4 border, float scale, Action drawBody)
     {
-        if (!EditingCurrentTrigger(mob)) { CloseThanks(); return; }
+        var padY = 8f * scale;
+        var h = _thanksCardHeights.TryGetValue(id, out var measured) && measured > 20f ? measured : 84f * scale;
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, bg);
+        ImGui.PushStyleColor(ImGuiCol.Border, border);
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 8f * scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10f * scale, padY));
+        if (ImGui.BeginChild(id, new Vector2(-1, h), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
+        {
+            drawBody();
+            var contentEnd = ImGui.GetCursorPosY() + padY;
+            if (MathF.Abs(contentEnd - h) > 1f)
+                _thanksCardHeights[id] = MathF.Max(36f * scale, contentEnd);
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleVar(2);
+        ImGui.PopStyleColor(2);
+    }
+
+    private void CommitTrigger(HuntTrainMob mob, HuntTrigger[] recipients) =>
+        CommitTriggerCore(mob, recipients, closeWindow: true);
+
+    private bool CommitTriggerCore(HuntTrainMob mob, HuntTrigger[] recipients, bool closeWindow)
+    {
+        if (!EditingCurrentTrigger(mob)) { CloseThanks(); return false; }
         int session = _editSession;
         try
         {
             if (!SaveTrigger!(mob, recipients) || !mob.MatchesTriggers(recipients))
             {
                 _thanksStatus = "触发人未保存，请核对记录后重试。";
-                return;
+                return false;
             }
         }
-        catch (Exception ex) { _thanksStatus = $"保存失败：{ex.Message}"; return; }
+        catch (Exception ex) { _thanksStatus = $"保存失败：{ex.Message}"; return false; }
         if (recipients.Length > 0 && _settings.RecordTriggerHistory(recipients))
         {
-            try { _save(); } catch { }
+            try { _save(); } catch (Exception ex) { PluginLog.Warning(ex, "Could not save trigger history"); }
         }
         _leaderPreview = null;
-        if (session == _editSession) CloseThanks();
+        if (closeWindow && session == _editSession) CloseThanks();
+        return true;
     }
 }

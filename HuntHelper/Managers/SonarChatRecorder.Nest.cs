@@ -33,7 +33,9 @@ public sealed partial class SonarChatRecorder
     private Task<IReadOnlyList<NestLiveEntry>>? _aLiveHistoryRequest;
     private NestCapture? _aLiveHistoryOwner;
     private double _aLiveHistoryHours = 24.0;
-    private long _nextALiveHistoryCheck, _nextALiveHistoryQuery;
+    private double _aLiveHistoryLastHours;
+    private string _aLiveHistoryLastScope = string.Empty;
+    private long _nextALiveHistoryCheck, _nextALiveHistoryQuery, _aLiveHistoryLastQueryAt;
     private IReadOnlyList<NestLiveEntry>? _latestNest;
     private NestCapture? _nestA, _nestS, _requestA, _requestS;
     private long _nextNest, _nextNestWorldCheck, _nextALiveAllowed, _lastManualNestRequest;
@@ -312,8 +314,9 @@ public sealed partial class SonarChatRecorder
             if (_nestA != null) NestFailure(_nestA, ex);
             if (_nestS != null) NestFailure(_nestS, ex);
             _nextNest = now + NestReconnectCooldownMs;
-            // On transport failure allow a manual retry after 60s instead of locking the button for the full 5 minutes.
-            _lastManualNestRequest = now - ManualNestSyncCooldownMs + NestFailureRetryMs;
+            // Keep full 5-min cooldown on rate-limit errors; only allow 60s manual retry on transient transport failures.
+            var rateLimited = ex.Message.Contains("限流", StringComparison.Ordinal);
+            _lastManualNestRequest = rateLimited ? now : now - ManualNestSyncCooldownMs + NestFailureRetryMs;
             _hasNestRequest = true;
         }
     }
@@ -390,15 +393,26 @@ public sealed partial class SonarChatRecorder
             }
             var capped = allWorlds.Length > NestLiveReader.MaxALiveHistoryWorldsPerRequest;
             var worlds = capped ? allWorlds.Take(NestLiveReader.MaxALiveHistoryWorldsPerRequest).ToArray() : allWorlds;
+            var lookbackHours = _a.ManualARecording
+                ? CnWorldCatalog.GetALiveHistoryLookbackHours(_a.ManualARecordingVersion)
+                : 24.0;
+            var scopeKey = string.Join(",", worlds.OrderBy(w => w));
+            var sameCoveredScope = scopeKey == _aLiveHistoryLastScope && lookbackHours <= _aLiveHistoryLastHours + 0.001;
+            var requiredCooldown = sameCoveredScope ? ManualNestSyncCooldownMs : 30_000L;
+            if (_aLiveHistoryLastQueryAt != 0 && now - _aLiveHistoryLastQueryAt < requiredCooldown)
+            {
+                capture.LiveHistoryChecked = true;
+                return;
+            }
             if (now < _nextALiveHistoryQuery)
             {
                 capture.LiveHistoryChecked = true;
                 return;
             }
             _nestSession ??= new CancellationTokenSource();
-            var lookbackHours = _a.ManualARecording
-                ? CnWorldCatalog.GetALiveHistoryLookbackHours(_a.ManualARecordingVersion)
-                : 24.0;
+            _aLiveHistoryLastQueryAt = now;
+            _aLiveHistoryLastScope = scopeKey;
+            _aLiveHistoryLastHours = lookbackHours;
             _nextALiveHistoryQuery = now + 30_000;
             _aLiveHistoryOwner = capture;
             _aLiveHistoryHours = lookbackHours;

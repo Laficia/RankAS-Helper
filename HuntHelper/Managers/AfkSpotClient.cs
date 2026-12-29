@@ -150,6 +150,11 @@ public sealed class AfkSpotClient : IDisposable
 
     public int GetRefreshCooldownSeconds() => _direct.GetAfkRefreshCooldownSeconds();
 
+    public PointCenterCacheSummary GetCacheSummary() => _direct.GetCacheSummary();
+
+    public Task<bool> FetchSingleWorldAsync(uint mobId, string huntKey, uint territoryId, string dataCenter, string worldName, CancellationToken token) =>
+        _direct.FetchSingleWorldPointAsync(mobId, huntKey, territoryId, dataCenter, worldName, 0u, token);
+
     public Task<AfkSpotSnapshot> FetchAsync(string dcFilter, bool includeSoon, CancellationToken token) =>
         FetchAsync(dcFilter, includeSoon, forceRefresh: false, token);
 

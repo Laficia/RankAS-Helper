@@ -116,6 +116,9 @@ public sealed class KirlirgerClient : IDisposable
 
     public int GetRefreshCooldownSeconds() => _direct.GetKirlirgerRefreshCooldownSeconds();
 
+    public Task<bool> FetchSingleWorldAsync(string dataCenter, string worldName, CancellationToken token) =>
+        _direct.FetchSingleWorldPointAsync(MobId, HuntKey, TerritoryId, dataCenter, worldName, 0u, token);
+
     /// <summary>Eorzea day of month (1..32). New Moon = 1..4.</summary>
     public static int MoonDay(long unixSec)
     {

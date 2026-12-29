@@ -49,7 +49,6 @@ namespace HuntHelper
         private const string SSMinionCommand = "/hhss";
         private const string TriggerPresetsCommand = "/hhtrigger";
         private const string QuickBarCommand = "/hhbar";
-        private const string STriggerOverlayCommand = "/hhsc";
         private const string DebugCommand = "/hhdebug";
         [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
         private ICommandManager CommandManager { get; init; }
@@ -90,8 +89,6 @@ namespace HuntHelper
         private HuntFinderUI HuntFinderUI { get; init; }
         private HuntFinderPreviewUI HuntFinderPreviewUI { get; } = new();
         private CounterUI CounterUI { get; init; }
-        private STriggerOverlayService STriggerOverlay { get; init; }
-        private STriggerOverlayUI STriggerOverlayUI { get; init; }
         private PointerUI PointerUI { get; init; }
         private SpawnPointFinderUI SpawnPointFinderUI { get; init; }
 
@@ -233,7 +230,8 @@ namespace HuntHelper
             };
             BucketCache.LocalObservationsProvider = territoryId =>
             {
-                return sonarReader.TryReadABObservations(
+                var merged = new System.Collections.Generic.List<NestDirectSpotService.ParsedObservation>();
+                if (sonarReader.TryReadABObservations(
                     territoryId,
                     wid => CnWorldCatalog.ResolveWorldName(wid),
                     tid =>
@@ -243,9 +241,29 @@ namespace HuntHelper
                             return 0f;
                         return map.SizeFactor;
                     },
-                    out var obs)
-                    ? obs
-                    : [];
+                    out var sonarObs) && sonarObs.Count > 0)
+                {
+                    merged.AddRange(sonarObs);
+                }
+                // Feed locally recorded/observed A-rank hunts from TrainManager (0 HTTP requests)
+                var localRecords = TrainManager.GetAllTrainRecords();
+                for (var i = 0; i < localRecords.Count; i++)
+                {
+                    var m = localRecords[i];
+                    if (m.TerritoryID != territoryId || string.IsNullOrEmpty(m.WorldName)) continue;
+                    if (!float.IsFinite(m.Position.X) || !float.IsFinite(m.Position.Y) ||
+                        m.Position.X is < 1f or > 45f || m.Position.Y is < 1f or > 45f) continue;
+                    var ts = m.Dead
+                        ? (m.LatestKillUtc ?? m.LastSeenUTC)
+                        : (m.LastObservedUtc ?? m.LastSeenUTC);
+                    if (ts == default) continue;
+                    var utc = ts.Kind == DateTimeKind.Utc ? ts : DateTime.SpecifyKind(ts, DateTimeKind.Utc);
+                    var ms = new DateTimeOffset(utc).ToUnixTimeMilliseconds();
+                    if (ms <= 0) continue;
+                    merged.Add(new NestDirectSpotService.ParsedObservation(
+                        m.WorldName, m.TerritoryID, m.Instance > 9 ? 0u : m.Instance, m.Position.X, m.Position.Y, ms, "A"));
+                }
+                return merged;
             };
             var nestReader = new NestLiveReader(BucketCache);
             SonarRecorder = new SonarChatRecorder(chatGui, clientState, dataManager, HuntManager, TrainManager, SRankManager,
@@ -425,7 +443,7 @@ namespace HuntHelper
                 if (PointMacros.Busy) return;
                 PointMacros.SendTemplate(entry.SendText, targetMob ?? SRankUI.SelectedMacroMob, entry.SendRank("S"));
             };
-            BearSKills = new BearSKillClient();
+            BearSKills = new BearSKillClient(BucketCache);
             SKillVerifier = new STrainKillVerifier(
                 SRankManager,
                 () => HuntManager.RelaySpecies,
@@ -529,8 +547,7 @@ namespace HuntHelper
                 GameReadyForWindows, () => GameReadyForWindows() && !condition[ConditionFlag.ReadyingVisitOtherWorld] &&
                     !condition[ConditionFlag.WaitingToVisitOtherWorld] ? playerState.CurrentWorld.RowId : 0, () => Automation.Session.Active);
             CounterUI = new CounterUI(clientState, chatGui, gameGui, Configuration, objectTable, fateTable);
-            STriggerOverlay = new STriggerOverlayService(pluginInterface.ConfigDirectory.FullName, clientState, playerState, condition, chatGui, objectTable, fateTable, Configuration);
-            STriggerOverlayUI = new STriggerOverlayUI(STriggerOverlay, Configuration);
+            // S-rank trigger overlay removed.
             SpawnPointFinderUI = new SpawnPointFinderUI(MapDataManager, Configuration);
             MapUi.ToggleCounterWindow = () => CounterUI.WindowVisible = !CounterUI.WindowVisible;
             MapUi.ToggleSpawnPointWindow = () => SpawnPointFinderUI.WindowVisible = !SpawnPointFinderUI.WindowVisible;
@@ -563,7 +580,6 @@ namespace HuntHelper
             CommandManager.AddHandler(SSMinionCommand, new CommandInfo((_, _) => SRankUI.RiftWindow?.OpenTab(PointCenterTab.SSMinion, playerState.CurrentWorld.RowId, toggleIfSameOpen: true)) { HelpMessage = "打开 SS 前置小怪与 SS 本体固定位置播报面板" });
             CommandManager.AddHandler(TriggerPresetsCommand, new CommandInfo((_, _) => PointMacroUI.ToggleTriggerPresetsWindow()) { HelpMessage = "打开触发人预填排序与历史记录管理模块" });
             CommandManager.AddHandler(QuickBarCommand, new CommandInfo(ToggleQuickBarCommand) { HelpMessage = "切换 A/S 车快捷悬浮条（/hhbar、/hhbar a、/hhbar s）" });
-            CommandManager.AddHandler(STriggerOverlayCommand, new CommandInfo((_, _) => { Configuration.ShowSTriggerOverlay = !Configuration.ShowSTriggerOverlay; Configuration.Save(); }) { HelpMessage = "切换 S 怪触发悬浮窗（默认关闭；开启后仅在进入对应 2.0~7.0 S 怪地图时自动显示）" });
 
             // Some CN font atlases trim the first stroke of 复. Load only these four
             // glyphs for the S conductor button. Push falls back to the active font if unavailable.
@@ -618,15 +634,12 @@ namespace HuntHelper
         private void OnPointCenterSKillTimed(uint mobId, uint territoryId, string worldName, uint instance, DateTime killedUtc)
         {
             var utc = killedUtc.Kind == DateTimeKind.Utc ? killedUtc : DateTime.SpecifyKind(killedUtc, DateTimeKind.Utc);
-            // Only clear the trigger overlay counter on fresh kills (<= 30 min old).
-            if (utc >= DateTime.UtcNow.AddMinutes(-30))
-                STriggerOverlay.NotifyMobKilled(mobId, territoryId, worldName);
             if (!TryResolvePointCenterMob(mobId, out var resolvedTerritory, out var huntKey)) return;
             var targetTerritory = resolvedTerritory != 0 ? resolvedTerritory : territoryId;
             var worldLabel = CnWorldCatalog.WorldToNestLabel.TryGetValue(worldName, out var lbl) ? lbl : "";
             BucketCache.RecordLocalSKill(mobId, worldName, instance, new DateTimeOffset(utc).ToUnixTimeMilliseconds());
-            // Evict only that world's Bear cache locally; never force an immediate Nest refetch storm on every connected client.
-            BucketCache.InvalidateMobDeath(mobId, targetTerritory, huntKey, worldName, worldLabel, invalidateTimers: false);
+            // Evict only that world/instance's Bear cache locally; never force an immediate Nest refetch storm on every connected client.
+            BucketCache.InvalidateMobDeath(mobId, targetTerritory, huntKey, worldName, worldLabel, invalidateTimers: false, displayInst: instance);
         }
 
         private static bool TryResolvePointCenterMob(uint mobId, out uint territoryId, out string huntKey)
@@ -693,7 +706,6 @@ namespace HuntHelper
             SRankManager.Dispose();
             SpawnPointFinderUI.Dispose();
             CounterUI.Dispose();
-            STriggerOverlay.Dispose();
             MapUi.Dispose();
 #if DEBUG
             CommandManager.RemoveHandler(DebugCommand);
@@ -716,7 +728,6 @@ namespace HuntHelper
             CommandManager.RemoveHandler(SSMinionCommand);
             CommandManager.RemoveHandler(TriggerPresetsCommand);
             CommandManager.RemoveHandler(QuickBarCommand);
-            CommandManager.RemoveHandler(STriggerOverlayCommand);
 
             HuntManager.Dispose();
             TrainManager.Dispose();
@@ -872,7 +883,6 @@ namespace HuntHelper
                 SRankUI.SetActionMessage(verifyOutcome.Message);
             ScanHuntTrain();
             AAutoBroadcaster.Tick(Environment.TickCount64);
-            STriggerOverlay.Tick(Environment.TickCount64);
             ScanLivingSSMinion();
             Automation.Tick();
             try
@@ -902,7 +912,6 @@ namespace HuntHelper
                 HuntTrainUI.DrawQuickBar();
                 SRankUI.DrawQuickBar();
                 CounterUI.Draw();
-                STriggerOverlayUI.Draw();
                 SpawnPointFinderUI.Draw();
                 PointerUI.Draw();
 #if DEBUG

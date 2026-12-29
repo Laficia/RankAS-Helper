@@ -26,6 +26,9 @@ internal static class PointCenterChecks
         ("NestDirectSpotService computes local golden-rule exclusions, ignores live S sightings, shares 5-minute cache and persists tab order", SharedBucketCacheAndRiftClient),
         ("Nest 429/failure never poisons 25-min CoveredLabels cache, never emits fake all-green stops and recovers after backoff", Nest429NoCachePoison),
         ("Bear-first timers, manual cacheOnly mode, 2-hour single-point cache persistence and Nest fallback", BearFirstTimersAndManualCacheOnly),
+        ("Shared Bear timers eliminate duplicate fetches, enforce CSRF rate-limit pause, isolate instance evictions and reject invalid bounds", SharedBearTimersAndAuditFixes),
+        ("Planned Bear+Nest complement narrows multi-point worlds, skips Nest for single-locked worlds, persists Nest obs and validates macro share codes", ComplementAndMacroShareChecks),
+        ("Trigger thanks auto-switches single vs joint wording and splits oversized shouts safely under 500 bytes", TriggerThanksAutoAndSplitChecks),
     ];
 
     private static void RiftTriggerProgress()
@@ -129,10 +132,11 @@ internal static class PointCenterChecks
 
         using var rift = new NarrowRiftBucketClient(handler, NestDirectSpotService.DefaultNestBaseUrl, () => now);
         var snap = rift.FetchAsync("猫小胖", forceRefresh: false, CancellationToken.None).GetAwaiter().GetResult();
-        // Traffic reduction: valid Bear result must NOT trigger an extra Nest /history cross-check.
-        Check(nestHistHits == 0, $"Expected 0 Nest history hits when Bear returned valid points, got {nestHistHits}");
+        // Planned complement: Bear returning >=2 candidate points triggers at most 1 B + 1 A Nest /history check to cross-verify;
+        // single-point locked Bear worlds stay at 0 Nest calls (verified in ComplementAndMacroShareChecks).
+        Check(nestHistHits <= 2, $"Expected at most 2 Nest history hits (1 B + 1 A) for multi-point complement, got {nestHistHits}");
         Check(snap.OpenStops.Count == 2 && snap.MultiPointWorlds.Count == 1,
-            $"Expected Moduna Narrow-rift to keep Bear's 2 points without Nest cross-check, got {snap.OpenStops.Count} stops");
+            $"Expected Moduna Narrow-rift to keep Bear's 2 points when Nest has no extra exclusions, got {snap.OpenStops.Count} stops");
         Check(snap.SourceSummary == "熊站直连 1/1", $"Unexpected SourceSummary: {snap.SourceSummary}");
 
         // Pure helper intersection still works as designed.
@@ -1196,6 +1200,232 @@ internal static class PointCenterChecks
         {
             if (File.Exists(tempPath)) File.Delete(tempPath);
         }
+    }
+
+    private static void SharedBearTimersAndAuditFixes()
+    {
+        var now = new DateTimeOffset(2026, 12, 30, 0, 0, 0, TimeSpan.Zero);
+        var killSec = now.AddHours(-10).ToUnixTimeSeconds();
+        var postCalls = 0;
+        var csrfCalls = 0;
+        var handler = new DualSourceStubHandler((req, body) =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.EndsWith("api/lastDeathTimers", StringComparison.OrdinalIgnoreCase))
+            {
+                postCalls++;
+                if (body.Contains("红茶川") && body.Contains("水晶塔"))
+                    return MakeJsonResp($$"""{"timers":[{"worldName":"红茶川","huntName":"Narrow-rift","huntKey":"Narrow-rift","isMaint":false,"missingCounter":0,"lastDeathTime":{{killSec}}},{"worldName":"水晶塔","huntName":"Narrow-rift","huntKey":"Narrow-rift","isMaint":false,"missingCounter":0,"lastDeathTime":{{killSec}}}]}""");
+                if (body.Contains("紫水栈桥"))
+                    return MakeJsonResp($$"""{"timers":[{"worldName":"紫水栈桥","huntName":"Narrow-rift","huntKey":"Narrow-rift","isMaint":false,"missingCounter":0,"lastDeathTime":{{killSec}}}]}""");
+                return MakeJsonResp("""{"timers":[]}""");
+            }
+            if (url.Contains("tracker.beartoolkit.com"))
+            {
+                csrfCalls++;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""<input name="csrfmiddlewaretoken" value="tok1">""", Encoding.UTF8, "text/html")
+                };
+            }
+            return MakeJsonResp("""{"timers":[]}""");
+        });
+
+        using (var shared = new BucketFeedCache(handler, () => now))
+        using (var bear = new BearSKillClient(shared, utcNow: () => now))
+        {
+            var mobMap = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase) { ["Narrow-rift"] = NarrowRiftBucketClient.MobId };
+            // 1. First query populates shared cache for 红茶川 + 水晶塔
+            var r1 = shared.PostBearLastDeathTimersAsync(BucketFeedCache.DefaultBearTrackerRoot, ["红茶川", "水晶塔"], false, CancellationToken.None).GetAwaiter().GetResult();
+            using (r1.Doc) { Check(r1.Doc != null && postCalls == 1 && csrfCalls == 1); }
+
+            // 2. BearSKillClient querying a subset (红茶川) MUST hit shared cache with 0 extra HTTP requests!
+            var k1 = bear.QueryKillsAsync(["红茶川"], mobMap, CancellationToken.None).GetAwaiter().GetResult();
+            Check(k1.Count == 1 && k1[0].WorldName == "红茶川" && postCalls == 1 && csrfCalls == 1,
+                $"Expected BearSKillClient to reuse shared cache with 0 extra POSTs, got postCalls={postCalls}");
+
+            // 3. Querying an uncovered world (紫水栈桥) fetches ONLY 紫水栈桥 and merges into cache without losing 红茶川!
+            var k2 = bear.QueryKillsAsync(["紫水栈桥"], mobMap, CancellationToken.None).GetAwaiter().GetResult();
+            Check(k2.Count == 1 && k2[0].WorldName == "紫水栈桥" && postCalls == 2,
+                $"Expected merge fetch for uncovered world, got postCalls={postCalls}, count={k2.Count}");
+            var rMerged = shared.PostBearLastDeathTimersAsync(BucketFeedCache.DefaultBearTrackerRoot, ["红茶川", "水晶塔", "紫水栈桥"], false, CancellationToken.None).GetAwaiter().GetResult();
+            using (rMerged.Doc) { Check(rMerged.Doc != null && rMerged.FromCache && postCalls == 2, "Expected merged 3-world cache hit"); }
+
+            // 4. Instance-precise eviction: killing line 1 must NOT evict line 2 Bear huntmap cache
+            var hpCalls = 0;
+            var instHandler = new DualSourceStubHandler((req, _) =>
+            {
+                hpCalls++;
+                return MakeJsonResp("""{"spawnPoints":[{"x":8.23,"y":20.42,"state":false}]}""");
+            });
+            using var instCache = new BucketFeedCache(instHandler, () => now);
+            var h1 = instCache.PostBearHuntMapAsync(NestDirectSpotService.DefaultBearHuntMapUrl, "Narrow-rift 1", "红茶川", false, CancellationToken.None).GetAwaiter().GetResult();
+            var h2 = instCache.PostBearHuntMapAsync(NestDirectSpotService.DefaultBearHuntMapUrl, "Narrow-rift 2", "红茶川", false, CancellationToken.None).GetAwaiter().GetResult();
+            using (h1.Doc) using (h2.Doc) { Check(hpCalls == 2); }
+            instCache.InvalidateMobDeath(NarrowRiftBucketClient.MobId, NarrowRiftBucketClient.TerritoryId, NarrowRiftBucketClient.HuntKey, "红茶川", displayInst: 1u);
+            Check(!instCache.HasFreshBearCache(NestDirectSpotService.DefaultBearHuntMapUrl, "Narrow-rift 1", "红茶川", false), "Line 1 cache should be evicted");
+            Check(instCache.HasFreshBearCache(NestDirectSpotService.DefaultBearHuntMapUrl, "Narrow-rift 2", "红茶川", false), "Line 2 cache must stay intact");
+        }
+
+        // 5. CSRF page returning low RateLimit-Remaining must pause immediately and NEVER send POST api/lastDeathTimers
+        var pausedPostCalls = 0;
+        var pausedHandler = new DualSourceStubHandler((req, _) =>
+        {
+            if (req.RequestUri!.ToString().EndsWith("api/lastDeathTimers", StringComparison.OrdinalIgnoreCase))
+            {
+                pausedPostCalls++;
+                return MakeJsonResp("""{"timers":[]}""");
+            }
+            var page = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""<input name="csrfmiddlewaretoken" value="tok2">""", Encoding.UTF8, "text/html")
+            };
+            page.Headers.TryAddWithoutValidation("RateLimit-Remaining", "5");
+            page.Headers.TryAddWithoutValidation("RateLimit-Reset", "30");
+            return page;
+        });
+        using (var pausedCache = new BucketFeedCache(pausedHandler, () => now))
+        {
+            var pr = pausedCache.PostBearLastDeathTimersAsync(BucketFeedCache.DefaultBearTrackerRoot, ["红茶川"], false, CancellationToken.None).GetAwaiter().GetResult();
+            using (pr.Doc) { Check(pr.Doc == null && pr.RateLimited && pausedPostCalls == 0 && pausedCache.IsBearPaused, "CSRF rate-limit must block POST"); }
+        }
+
+        // 6. ParseBearAllTimers drops out-of-range future lastDeathTime; ParseObservations drops inst > 9
+        using (var badTimerDoc = JsonDocument.Parse("""{"timers":[{"worldName":"红茶川","huntName":"Narrow-rift","huntKey":"Narrow-rift","isMaint":false,"missingCounter":0,"lastDeathTime":9999999999999}]}"""))
+        {
+            var rows = NestDirectSpotService.ParseBearAllTimers(badTimerDoc.RootElement, NarrowRiftBucketClient.MobId, ["豆豆柴"], now);
+            Check(rows.Any(r => r.WorldName == "红茶川" && r.AnchorAt == null), "Extreme future timestamp must not throw or populate anchor");
+        }
+        using (var badObsDoc = JsonDocument.Parse($$"""{"results":[{"worldName":"红茶川","territoryId":960,"instance":12,"x":8.23,"y":20.42,"lastUpdated":{{now.ToUnixTimeMilliseconds()}},"rank":"B"}]}"""))
+        {
+            var obs = NestDirectSpotService.ParseObservations(badObsDoc.RootElement, 960);
+            Check(obs.Count == 0, "Instance > 9 must be skipped instead of folded into instance 0");
+        }
+    }
+
+    private static void ComplementAndMacroShareChecks()
+    {
+        // 1. Macro share code round-trip and tamper rejection
+        var src = new HuntPointMacroSettings
+        {
+            A = "/sh A测试<flag>",
+            S = "/sh S测试<flag>",
+            TrafficMacroTemplate = "/sh 堵车测试<flag>",
+            TriggerThanksTemplate = "/sh 谢谢<名单>",
+            Custom = [new HuntCustomMacro { Id = HuntPointMacroSettings.DefaultTransferMacroId, Name = "转站宏", Text = "/sh 转站测试<水晶坐标>" }],
+        };
+        var code = HuntMacroShareCode.Export(src, "/sh 狭缝测试<flag>");
+        Check(code.StartsWith(HuntMacroShareCode.Prefix, StringComparison.Ordinal));
+        var dst = new HuntPointMacroSettings();
+        Check(HuntMacroShareCode.TryImport(code, dst, out var riftOut, out var err) && err.Length == 0, $"Import failed: {err}");
+        Check(dst.A == src.A && dst.S == src.S && dst.TrafficMacroTemplate == src.TrafficMacroTemplate &&
+              riftOut == "/sh 狭缝测试<flag>" &&
+              dst.Custom.First(m => m.Id == HuntPointMacroSettings.DefaultTransferMacroId).Text == "/sh 转站测试<水晶坐标>");
+        Check(!HuntMacroShareCode.TryImport(code[..^1] + (code[^1] == 'A' ? 'B' : 'A'), new HuntPointMacroSettings(), out _, out _),
+            "Tampered share code must fail checksum");
+
+        // 2. Bear single-point skips Nest; Bear multi-point triggers Nest complement and narrows via intersection + persists nest-obs to disk
+        var now = new DateTimeOffset(2026, 12, 30, 1, 0, 0, TimeSpan.Zero);
+        var anchorSec = now.AddHours(-100).ToUnixTimeSeconds();
+        var obsMs = now.AddHours(-5).ToUnixTimeMilliseconds();
+        var tempCache = Path.Combine(Path.GetTempPath(), $"hht-comp-{Guid.NewGuid():N}.json");
+        var nestCalls = 0;
+        var bearMultiMode = false;
+        var handler = new DualSourceStubHandler((req, body) =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.EndsWith("api/lastDeathTimers", StringComparison.OrdinalIgnoreCase))
+                return MakeJsonResp($$"""{"timers":[{"worldName":"红茶川","huntName":"Narrow-rift","huntKey":"Narrow-rift","isMaint":false,"missingCounter":0,"lastDeathTime":{{anchorSec}}}]}""");
+            if (url.Contains("tracker.beartoolkit.com") && !url.Contains("huntmap"))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""<input name="csrfmiddlewaretoken" value="t">""", Encoding.UTF8, "text/html") };
+            if (url.Contains("public/huntmap"))
+                return bearMultiMode
+                    ? MakeJsonResp("""{"spawnPoints":[{"x":8.23,"y":20.42,"state":false},{"x":11.93,"y":22.02,"state":false}]}""")
+                    : MakeJsonResp("""{"spawnPoints":[{"x":8.23,"y":20.42,"state":false}]}""");
+            if (url.Contains("/api/hunts/snapshot"))
+            {
+                nestCalls++;
+                return MakeJsonResp("""{"results":[]}""");
+            }
+            if (url.Contains("/api/hunts/history"))
+            {
+                nestCalls++;
+                return url.Contains("rank=B")
+                    ? MakeJsonResp($$"""{"hasMore":false,"results":[{"worldName":"红茶川","territoryId":960,"instance":0,"x":8.23,"y":20.42,"lastUpdated":{{obsMs}},"rank":"B"}]}""")
+                    : MakeJsonResp("""{"hasMore":false,"results":[]}""");
+            }
+            return MakeJsonResp("""{"results":[]}""");
+        });
+
+        try
+        {
+            // Single-point Bear lock => ZERO Nest calls!
+            using (var c1 = new BucketFeedCache(handler, () => now))
+            using (var s1 = new NestDirectSpotService(c1, utcNow: () => now, bearTrackerRootUrl: BucketFeedCache.DefaultBearTrackerRoot))
+            {
+                var snap = s1.FetchNarrowRiftAsync("豆豆柴", false, CancellationToken.None).GetAwaiter().GetResult();
+                Check(snap.OpenStops.Count == 1 && nestCalls == 0, $"Single-locked Bear world must make 0 Nest calls, got {nestCalls}");
+            }
+
+            // Multi-point Bear (points #1 & #2) => Nest complement excludes #1 => narrows to #2 AND persists nest-obs across reload!
+            bearMultiMode = true;
+            using (var c2 = new BucketFeedCache(handler, () => now, diskCachePath: tempCache))
+            using (var s2 = new NestDirectSpotService(c2, utcNow: () => now, bearTrackerRootUrl: BucketFeedCache.DefaultBearTrackerRoot))
+            {
+                var snap = s2.FetchNarrowRiftAsync("豆豆柴", false, CancellationToken.None).GetAwaiter().GetResult();
+                Check(snap.OpenStops.Count == 1 && snap.OpenStops[0].PointId == 2 && nestCalls >= 2,
+                    $"Expected Bear+Nest complement to narrow to #2, got count={snap.OpenStops.Count}, pid={(snap.OpenStops.Count > 0 ? snap.OpenStops[0].PointId : 0)}, nestCalls={nestCalls}");
+                var summary = s2.GetCacheSummary();
+                Check(summary.HasTimers && summary.BearPointCount >= 1 && summary.NestObsGroupCount >= 1,
+                    $"Expected cache summary populated, got {summary}");
+            }
+
+            // Reload from disk: cacheOnly read uses persisted nest-obs too with 0 HTTP calls!
+            var callsBeforeReload = nestCalls;
+            using (var c3 = new BucketFeedCache(handler, () => now.AddMinutes(5), diskCachePath: tempCache))
+            {
+                Check(c3.GetPointCenterCacheSummary(BucketFeedCache.DefaultBearTrackerRoot).NestObsGroupCount >= 1 &&
+                      nestCalls == callsBeforeReload, "Persisted nest-obs must survive reload with 0 HTTP calls");
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempCache)) File.Delete(tempCache);
+        }
+    }
+
+    private static void TriggerThanksAutoAndSplitChecks()
+    {
+        var catalog = HuntFinderWorldCatalog.ForTriggerThanks(
+            [new(101, "银泪湖", "猫小胖", 0), new(102, "水晶塔", "豆豆柴", 0), new(103, "紫水栈桥", "猫小胖", 0)], true);
+        var p1 = new HuntHelper.Managers.Hunts.Models.HuntTrigger("甲", 101, "银泪湖");
+        var p2 = new HuntHelper.Managers.Hunts.Models.HuntTrigger("乙", 102, "水晶塔");
+
+        // 1. Single unified template with <共同词> handles both 1 and 2+ automatically
+        Check(HuntTriggerThanks.TryRenderAuto("/sh 感谢【<名单>】的<共同词>触发", "/sh ignored", [p1], catalog, out var one, out _) &&
+              one == "/sh 感谢【甲@银泪湖】的触发", $"Unexpected 1-player <共同词> result: {one}");
+        Check(HuntTriggerThanks.TryRenderAuto("/sh 感谢【<名单>】的<共同词>触发", "/sh ignored", [p1, p2], catalog, out var two, out _) &&
+              two == "/sh 感谢【甲@银泪湖、乙@水晶塔】的共同触发", $"Unexpected 2-player <共同词> result: {two}");
+
+        // 2. Legacy two-template configs auto-switch by player count without user prompt
+        Check(HuntTriggerThanks.TryRenderAuto(HuntPointMacroSettings.DefaultTriggerThanksTemplate, HuntPointMacroSettings.DefaultJointThanksTemplate, [p1], catalog, out var l1, out _) &&
+              l1 == "/sh 感谢本S的触发【甲@银泪湖】");
+        Check(HuntTriggerThanks.TryRenderAuto(HuntPointMacroSettings.DefaultTriggerThanksTemplate, HuntPointMacroSettings.DefaultJointThanksTemplate, [p1, p2], catalog, out var l2, out _) &&
+              l2 == "/sh 感谢【甲@银泪湖、乙@水晶塔】的共同触发");
+
+        // 3. Oversized list (>500 UTF-8 bytes) auto-splits into multiple valid <=500-byte /sh lines
+        var crowd = Enumerable.Range(1, 30)
+            .Select(i => new HuntHelper.Managers.Hunts.Models.HuntTrigger($"超长触发测试名{i:00}", 101, "银泪湖"))
+            .ToArray();
+        Check(!HuntTriggerThanks.TryBuildAutoCommands(HuntPointMacroSettings.DefaultTriggerThanksTemplate, HuntPointMacroSettings.DefaultJointThanksTemplate,
+                crowd, catalog, allowSplit: false, out _, out _, out _, out _), "Oversized single line must fail when split disabled");
+        Check(HuntTriggerThanks.TryBuildAutoCommands(HuntPointMacroSettings.DefaultTriggerThanksTemplate, HuntPointMacroSettings.DefaultJointThanksTemplate,
+                crowd, catalog, allowSplit: true, out var splitCmd, out var splitErr, out var msgCount, out var maxBytes),
+            $"Expected auto-split to succeed, err={splitErr}");
+        var lines = splitCmd.Split('\n');
+        Check(msgCount >= 2 && lines.Length == msgCount && maxBytes <= 500 &&
+              lines.All(l => l.StartsWith("/sh ", StringComparison.Ordinal) && HuntTriggerThanks.MeasureUtf8Bytes(l) <= 500),
+            $"Invalid split output: count={msgCount}, maxBytes={maxBytes}");
     }
 
     private static void Check(bool condition, string? message = null)

@@ -9,6 +9,100 @@ namespace HuntHelper.Utilities;
 internal static class HuntTriggerThanks
 {
     internal const string DefaultTemplate = HuntPointMacroSettings.DefaultTriggerThanksTemplate;
+    internal const int SafeLineBytes = 480;
+    internal const int HardLineBytes = 500;
+
+    internal static int MeasureUtf8Bytes(string? text) =>
+        string.IsNullOrEmpty(text) ? 0 : System.Text.Encoding.UTF8.GetByteCount(text);
+
+    /// <summary>
+    /// Automatically chooses wording for 1 vs 2+ triggers with zero manual mode selection:
+    /// - If singleTemplate uses &lt;共同词&gt;, always uses singleTemplate (&lt;共同词&gt; expands to "" for 1, "共同" for 2+).
+    /// - Otherwise uses singleTemplate for 1 player and jointTemplate for 2+ players.
+    /// </summary>
+    internal static bool TryRenderAuto(
+        string singleTemplate,
+        string jointTemplate,
+        IReadOnlyList<HuntTrigger> people,
+        HuntFinderWorldCatalog catalog,
+        out string command,
+        out string error)
+    {
+        var chosen = !string.IsNullOrWhiteSpace(singleTemplate) && singleTemplate.Contains("<共同词>", StringComparison.Ordinal)
+            ? singleTemplate
+            : (people.Count >= 2 && !string.IsNullOrWhiteSpace(jointTemplate) ? jointTemplate : singleTemplate);
+        return TryRenderStandard(chosen, people, catalog, out command, out error);
+    }
+
+    /// <summary>
+    /// Builds ready-to-send command(s) for 1+ triggers. If a single shout exceeds 500 UTF-8 bytes
+    /// and allowSplit is true, splits people greedily into multiple valid /sh lines separated by '\n'.
+    /// </summary>
+    internal static bool TryBuildAutoCommands(
+        string singleTemplate,
+        string jointTemplate,
+        IReadOnlyList<HuntTrigger> people,
+        HuntFinderWorldCatalog catalog,
+        bool allowSplit,
+        out string command,
+        out string error,
+        out int messageCount,
+        out int maxLineBytes)
+    {
+        command = "";
+        error = "";
+        messageCount = 0;
+        maxLineBytes = 0;
+        if (people.Count == 0) { error = "请先添加触发人。"; return false; }
+
+        if (TryRenderAuto(singleTemplate, jointTemplate, people, catalog, out var singleCmd, out var singleErr))
+        {
+            command = singleCmd;
+            messageCount = 1;
+            maxLineBytes = MeasureUtf8Bytes(singleCmd);
+            return true;
+        }
+
+        if (!allowSplit || people.Count <= 1 || !singleErr.Contains("500 字节", StringComparison.Ordinal))
+        {
+            error = singleErr;
+            return false;
+        }
+
+        var lines = new List<string>();
+        var idx = 0;
+        while (idx < people.Count)
+        {
+            var batch = new List<HuntTrigger>();
+            string? lastValid = null;
+            while (idx < people.Count)
+            {
+                batch.Add(people[idx]);
+                if (TryRenderAuto(singleTemplate, jointTemplate, batch, catalog, out var candidate, out _))
+                {
+                    lastValid = candidate;
+                    idx++;
+                }
+                else
+                {
+                    batch.RemoveAt(batch.Count - 1);
+                    break;
+                }
+            }
+            if (lastValid == null || batch.Count == 0)
+            {
+                error = "单个触发人已超出聊天字节上限，无法自动拆分。";
+                return false;
+            }
+            lines.Add(lastValid);
+            var b = MeasureUtf8Bytes(lastValid);
+            if (b > maxLineBytes) maxLineBytes = b;
+        }
+
+        command = string.Join("\n", lines);
+        messageCount = lines.Count;
+        return true;
+    }
 
     internal static bool TryRender(string template, string playerName, HuntFinderWorldCatalog catalog, uint worldId,
         out string command, out string error)
@@ -146,6 +240,8 @@ internal static class HuntTriggerThanks
         { error = "请填写单行聊天宏。"; return false; }
         // Expand the whole player fragment for each entry, preserving older templates such as <ID>（<服务器>）.
         var text = template.Trim();
+        if (text.Contains("<共同词>", StringComparison.Ordinal))
+            text = text.Replace("<共同词>", labels.Count >= 2 ? "共同" : "", StringComparison.Ordinal);
         if (text.Contains("<名单>", StringComparison.Ordinal))
             text = text.Replace("<名单>", string.Join("、", labels), StringComparison.Ordinal);
         else

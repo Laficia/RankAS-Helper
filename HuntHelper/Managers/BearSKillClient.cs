@@ -22,15 +22,13 @@ internal readonly record struct BearSKillRecord(
 
 /// <summary>
 /// Polite read-only batch client for Bear Tracker's /api/lastDeathTimers endpoint.
-/// Queries all S-rank and spawned SS-rank last death times for the requested worlds in a single POST,
-/// with anonymous CSRF session reuse, 2-minute per-world cache, 45-second global throttle, and 429/503 backoff.
+/// Shares BucketFeedCache's single HttpClient, CSRF session, 1-concurrent gate, 1.5s pacing,
+/// RateLimit-Remaining reserve, RateLimit-Reset backoff, covered-world merge, and 25-min disk cache
+/// with Point Center so S-train kill verification and Point Center never double-fetch.
 /// </summary>
-internal sealed partial class BearSKillClient : IDisposable
+internal sealed class BearSKillClient : IDisposable
 {
-    private static readonly Uri Tracker = new("https://tracker.beartoolkit.com/");
-    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(300);
-    private static readonly TimeSpan GlobalCooldown = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan FailureBackoff = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
 
     private static readonly Dictionary<string, (uint MobId, uint TerritoryId)> BearSSMapLookup =
         new(StringComparer.OrdinalIgnoreCase)
@@ -60,32 +58,29 @@ internal sealed partial class BearSKillClient : IDisposable
             ["Forgiven Rebellion The Tempest"] = (HuntMobMarkerPalette.SSForgivenRebellionId, 818),
         };
 
-    private readonly HttpClient _client;
+    private readonly BucketFeedCache _sharedCache;
+    private readonly bool _ownsCache;
+    private readonly string _trackerRootUrl;
     private readonly Func<DateTimeOffset> _utcNow;
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly Dictionary<string, (DateTimeOffset CheckedAt, IReadOnlyList<BearSKillRecord> Records)> _cache =
-        new(StringComparer.Ordinal);
-    private DateTimeOffset _nextRequest;
-    private string? _csrfToken;
     private bool _disposed;
 
-    internal BearSKillClient() : this(new HttpClientHandler
+    internal BearSKillClient(
+        BucketFeedCache sharedCache,
+        string trackerRootUrl = BucketFeedCache.DefaultBearTrackerRoot,
+        Func<DateTimeOffset>? utcNow = null)
     {
-        AllowAutoRedirect = false,
-        UseCookies = true,
-        CookieContainer = new CookieContainer(),
-        AutomaticDecompression = DecompressionMethods.All
-    }) { }
+        _sharedCache = sharedCache;
+        _ownsCache = false;
+        _trackerRootUrl = trackerRootUrl;
+        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+    }
 
     internal BearSKillClient(HttpMessageHandler handler, Func<DateTimeOffset>? utcNow = null)
     {
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
-        _client = new HttpClient(handler)
-        {
-            Timeout = TimeSpan.FromSeconds(10),
-            MaxResponseContentBufferSize = 4 * 1024 * 1024,
-        };
-        _client.DefaultRequestHeaders.UserAgent.ParseAdd(BucketFeedCache.DefaultUserAgent);
+        _sharedCache = new BucketFeedCache(handler, _utcNow);
+        _ownsCache = true;
+        _trackerRootUrl = BucketFeedCache.DefaultBearTrackerRoot;
     }
 
     internal async Task<IReadOnlyList<BearSKillRecord>> QueryKillsAsync(
@@ -93,114 +88,23 @@ internal sealed partial class BearSKillClient : IDisposable
         IReadOnlyDictionary<string, uint> mobIdByEnglishName,
         CancellationToken token)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         var wanted = worldNames.Where(w => !string.IsNullOrWhiteSpace(w)).Distinct(StringComparer.Ordinal).Take(40).ToHashSet(StringComparer.Ordinal);
         if (wanted.Count == 0) return [];
 
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try
+        var result = await _sharedCache
+            .PostBearLastDeathTimersAsync(_trackerRootUrl, wanted, forceRefresh: false, token, maxAgeOverride: CacheTtl)
+            .ConfigureAwait(false);
+        using (result.Doc)
         {
-            var now = _utcNow();
-            var expired = wanted.Where(w => !_cache.TryGetValue(w, out var prior) ||
-                now < prior.CheckedAt || now - prior.CheckedAt >= CacheTtl).ToHashSet(StringComparer.Ordinal);
-
-            if (expired.Count > 0 && now >= _nextRequest)
+            if (result.Doc == null)
             {
-                _nextRequest = now.Add(GlobalCooldown);
-                try
-                {
-                    var fetched = await FetchBatchAsync(expired, mobIdByEnglishName, token).ConfigureAwait(false);
-                    var checkedAt = _utcNow();
-                    foreach (var world in expired)
-                        _cache[world] = (checkedAt, fetched.Where(r => r.WorldName == world).ToArray());
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch
-                {
-                    var until = _utcNow().Add(FailureBackoff);
-                    if (_nextRequest < until) _nextRequest = until;
-                    throw;
-                }
+                if (result.RateLimited)
+                    throw new InvalidOperationException("熊站限流或维护中，已跳过熊站");
+                throw new InvalidOperationException("熊站查询失败，已跳过熊站");
             }
-
-            var combined = new List<BearSKillRecord>();
-            foreach (var world in wanted)
-                if (_cache.TryGetValue(world, out var entry))
-                    combined.AddRange(entry.Records);
-            return combined;
+            return ParseDeathTimers(result.Doc.RootElement, wanted, mobIdByEnglishName, _utcNow());
         }
-        finally
-        {
-            if (!_disposed) _gate.Release();
-        }
-    }
-
-    private async Task<List<BearSKillRecord>> FetchBatchAsync(
-        HashSet<string> worlds,
-        IReadOnlyDictionary<string, uint> mobIdByEnglishName,
-        CancellationToken token)
-    {
-        for (var attempt = 0; attempt < 2; attempt++)
-        {
-            await EnsureSessionAsync(token).ConfigureAwait(false);
-            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Tracker, "api/lastDeathTimers"));
-            request.Headers.Referrer = new Uri(Tracker, "srank");
-            request.Headers.Add("X-CSRFToken", _csrfToken);
-            request.Content = new StringContent(
-                JsonSerializer.Serialize(new { QueryDeathTimers = worlds, RankType = "sRank" }),
-                Encoding.UTF8, "application/json");
-            using var response = await _client.SendAsync(request, token).ConfigureAwait(false);
-            if (response.StatusCode == HttpStatusCode.Forbidden && attempt == 0)
-            {
-                _csrfToken = null;
-                continue;
-            }
-            if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
-            {
-                var until = ReadRetryAt(response, response.StatusCode == HttpStatusCode.TooManyRequests ? 60 : 30);
-                if (_nextRequest < until) _nextRequest = until;
-                throw new InvalidOperationException("熊站限流或维护中，已跳过熊站");
-            }
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException($"熊站查询失败（HTTP {(int)response.StatusCode}）");
-
-            var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(bytes);
-            return ParseDeathTimers(doc.RootElement, worlds, mobIdByEnglishName, _utcNow());
-        }
-        throw new InvalidOperationException("熊站会话验证失败");
-    }
-
-    [GeneratedRegex("""<input\b(?=[^>]*\bname\s*=\s*["']csrfmiddlewaretoken["'])(?=[^>]*\bvalue\s*=\s*["']([^"']+)["'])[^>]*>""",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex CsrfField();
-
-    private async Task EnsureSessionAsync(CancellationToken token)
-    {
-        if (_csrfToken != null) return;
-        using var page = await _client.GetAsync(Tracker, token).ConfigureAwait(false);
-        if (page.StatusCode == HttpStatusCode.TooManyRequests || (int)page.StatusCode >= 500)
-        {
-            var until = ReadRetryAt(page, page.StatusCode == HttpStatusCode.TooManyRequests ? 60 : 30);
-            if (_nextRequest < until) _nextRequest = until;
-            throw new InvalidOperationException("熊站限流或维护中");
-        }
-        if (!page.IsSuccessStatusCode)
-            throw new InvalidOperationException($"无法连接熊站（HTTP {(int)page.StatusCode}）");
-        var html = await page.Content.ReadAsStringAsync(token).ConfigureAwait(false);
-        var match = CsrfField().Match(html);
-        if (!match.Success) throw new InvalidOperationException("熊站未返回会话令牌");
-        _csrfToken = WebUtility.HtmlDecode(match.Groups[1].Value);
-    }
-
-    private DateTimeOffset ReadRetryAt(HttpResponseMessage response, int fallbackSeconds = 60)
-    {
-        var now = _utcNow();
-        var header = response.Headers.RetryAfter;
-        var delay = header?.Delta ?? TimeSpan.FromSeconds(fallbackSeconds);
-        return header?.Date ?? (delay < TimeSpan.FromMinutes(10) ? now + delay : now + TimeSpan.FromSeconds(fallbackSeconds));
     }
 
     internal static List<BearSKillRecord> ParseDeathTimers(
@@ -317,7 +221,6 @@ internal sealed partial class BearSKillClient : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _client.Dispose();
-        _gate.Dispose();
+        if (_ownsCache) _sharedCache.Dispose();
     }
 }

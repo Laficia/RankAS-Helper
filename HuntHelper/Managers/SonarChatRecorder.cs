@@ -70,6 +70,12 @@ public sealed partial class SonarChatRecorder : IDisposable
             if (killed) after = livingLocation;
             rank = HuntRelayParser.RankHint(before);
             if (rank is not ("A" or "S" or "SS") && (!tagged || rank != null)) return;
+            if (links.Count == 0)
+            {
+                if (rank != null && (killed ? (tagged && (rank == "A" ? _config.SonarSyncAKills : _config.SonarSyncSKills)) : CanCapture(rank)))
+                    Report(rank, "未录入：需要一个有效游戏地图链接，普通文本坐标无法录制");
+                return;
+            }
             if (rank == null && !_hunts.RelaySpecies.Any(s =>
                 !string.IsNullOrWhiteSpace(s.Name) && before.Contains(s.Name, StringComparison.OrdinalIgnoreCase) ||
                 !string.IsNullOrWhiteSpace(s.Alias) && before.Contains(s.Alias, StringComparison.OrdinalIgnoreCase))) return;
@@ -103,7 +109,7 @@ public sealed partial class SonarChatRecorder : IDisposable
                 var syncEnabled = isSRank ? _config.SonarSyncSKills : _config.SonarSyncAKills;
                 if (!syncEnabled) return;
                 var targetManager = isSRank ? _s : _a;
-                if (relay.Mob.Instance == 0 && _mapInstances(relay.Mob.WorldID, relay.Mob.TerritoryID)[0] != 0)
+                if (relay.Mob.Instance == 0 && _mapInstances(relay.Mob.WorldID, relay.Mob.TerritoryID).Any(i => i > 0))
                 { Report(rank, "未标记死亡：击杀播报未指定分线"); return; }
                 // A pending public snapshot can predate this kill even when the train has no row yet.
                 var received = DateTime.UtcNow;

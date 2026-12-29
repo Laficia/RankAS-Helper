@@ -196,17 +196,17 @@ public sealed partial class SonarChatRecorder
         if (!_client.IsLoggedIn) return;
         try
         {
-            if (_a.CanRecord && _config.SonarSyncAKills && _config.HuntTrainCaptureSonar && _captureA is { NextRead: long.MaxValue } capA && ReadLocalAKills != null)
+            if (_a.CanRecord && _config.SonarSyncAKills && (_captureA == null || _captureA.NextRead == long.MaxValue) && ReadLocalAKills != null)
             {
                 var currentA = _a.CurrentWorldId;
                 if (currentA != 0)
                 {
                     var aKills = ReadLocalAKills();
                     if (aKills.Count > 0)
-                        ApplyLocalAKillsOnly(currentA, capA, aKills);
+                        ApplyLocalAKillsOnly(currentA, aKills);
                 }
             }
-            if (_s.CanRecord && _config.SonarSyncSKills && _config.SRankTrain.HuntTrainCaptureSonar && ReadLocalSKills != null)
+            if (_s.CanRecord && _config.SonarSyncSKills && ReadLocalSKills != null)
             {
                 var sKills = ReadLocalSKills();
                 var freshCutoff = DateTime.UtcNow.AddMinutes(-30);
@@ -216,11 +216,22 @@ public sealed partial class SonarChatRecorder
                     if (k.KilledUtc is not { } killedUtc) continue;
                     var wName = CnWorldCatalog.ResolveWorldName(k.WorldId);
                     if (string.IsNullOrEmpty(wName)) continue;
+                    var spawnKey = SpawnKey(k.WorldId, k.MobId, k.TerritoryId, k.Instance);
+                    if (_sKills.TryGetValue(spawnKey, out var prev) && killedUtc <= prev) continue;
                     var synthetic = new HuntHelper.Managers.Hunts.Models.HuntTrainMob(
                         "", k.MobId, k.TerritoryId, 0, k.Instance, "", default, killedUtc,
                         dead: true, worldId: k.WorldId, worldName: wName);
-                    if (!_sKills.TryGetValue(SpawnKey(k.WorldId, k.MobId, k.TerritoryId, k.Instance), out var prev) || killedUtc > prev)
-                        RememberSKillCore(synthetic, killedUtc, notify: killedUtc >= freshCutoff);
+                    var isFresh = killedUtc >= freshCutoff;
+                    RememberSKillCore(synthetic, killedUtc, notify: isFresh);
+                    if (isFresh && k.TerritoryId != 0 &&
+                        !(k.Instance == 0 && _mapInstances(k.WorldId, k.TerritoryId).Any(x => x > 0)) &&
+                        ResolveMap?.Invoke(k.TerritoryId) is { MapId: > 0 } map)
+                    {
+                        var killMob = new HuntHelper.Managers.Hunts.Models.HuntTrainMob(
+                            "", k.MobId, k.TerritoryId, map.MapId, k.Instance, map.Name, default, killedUtc,
+                            dead: true, worldId: k.WorldId, worldName: wName);
+                        _s.MarkSonarKilled(killMob, killedUtc, out _);
+                    }
                 }
             }
         }
@@ -230,7 +241,7 @@ public sealed partial class SonarChatRecorder
         }
     }
 
-    private void ApplyLocalAKillsOnly(uint currentWorld, SonarCapture capture, IReadOnlyList<SonarLiveEntry> entries)
+    private void ApplyLocalAKillsOnly(uint currentWorld, IReadOnlyList<SonarLiveEntry> entries)
     {
         if (ResolveMap == null || entries.Count == 0) return;
         var kills = new Dictionary<HuntHelper.Managers.Hunts.Models.HuntTrainMob, DateTime>();

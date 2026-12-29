@@ -86,6 +86,49 @@ public sealed class NestDirectSpotService : IDisposable
         public List<ParsedObservation> Observations { get; } = new();
     }
 
+    private sealed record PersistedNestObsPayload(long FetchedAtUnixMs, long FromCycleMs, string[] CoveredLabels, ParsedObservation[] Observations);
+
+    private static string BuildNestObsDiskKey(uint territoryId, string dataCenter) => $"nest-obs|{territoryId}|{dataCenter}";
+
+    private NestObsCacheEntry? LoadNestObsFromDisk(uint territoryId, string dataCenter)
+    {
+        if (!_cache.TryGetPersistedBytes(BuildNestObsDiskKey(territoryId, dataCenter), out var bytes, out _))
+            return null;
+        try
+        {
+            var payload = JsonSerializer.Deserialize<PersistedNestObsPayload>(bytes);
+            if (payload == null) return null;
+            var entry = new NestObsCacheEntry
+            {
+                FetchedAt = DateTimeOffset.FromUnixTimeMilliseconds(payload.FetchedAtUnixMs),
+                FromCycleMs = payload.FromCycleMs,
+            };
+            if (payload.CoveredLabels != null)
+                foreach (var l in payload.CoveredLabels)
+                    if (!string.IsNullOrEmpty(l)) entry.CoveredLabels.Add(l);
+            if (payload.Observations != null)
+                entry.Observations.AddRange(payload.Observations);
+            return entry;
+        }
+        catch { return null; }
+    }
+
+    private void SaveNestObsToDisk(uint territoryId, string dataCenter, NestObsCacheEntry entry)
+    {
+        try
+        {
+            var payload = new PersistedNestObsPayload(
+                entry.FetchedAt.ToUnixTimeMilliseconds(),
+                entry.FromCycleMs,
+                entry.CoveredLabels.ToArray(),
+                entry.Observations.ToArray());
+            _cache.SavePersistedBytes(BuildNestObsDiskKey(territoryId, dataCenter), JsonSerializer.SerializeToUtf8Bytes(payload), entry.FetchedAt);
+        }
+        catch { }
+    }
+
+    public PointCenterCacheSummary GetCacheSummary() => _cache.GetPointCenterCacheSummary(_bearTrackerRootUrl);
+
     private readonly object _nestObsLock = new();
     private readonly Dictionary<(uint TerritoryId, string DataCenter), NestObsCacheEntry> _nestObsCache = new();
 
@@ -204,7 +247,7 @@ public sealed class NestDirectSpotService : IDisposable
     }
 
     private List<ParsedTimerRow> ParseTimersDocument(JsonDocument doc, bool isBear, uint mobId, IReadOnlyList<string> dcs) =>
-        isBear ? ParseBearAllTimers(doc.RootElement, mobId, dcs) : ParseAllSRankTimers(doc.RootElement, mobId, dcs);
+        isBear ? ParseBearAllTimers(doc.RootElement, mobId, dcs, _utcNow()) : ParseAllSRankTimers(doc.RootElement, mobId, dcs);
 
     public async Task<NarrowRiftBucketSnapshot> FetchNarrowRiftAsync(
         string dcFilter, bool forceRefresh, CancellationToken token, Action<NarrowRiftBucketSnapshot>? onProgress = null, bool cacheOnly = false)
@@ -518,7 +561,7 @@ public sealed class NestDirectSpotService : IDisposable
                 foreach (var hunt in AfkSpotClient.AfkHunts)
                 {
                     var d = parsedByHunt[hunt.HuntKey];
-                    var cachedOnly = ReadFreshBearCacheGreens(hunt.HuntKey, d.SPts, d.ActiveRows, forceRefresh: false);
+                    var cachedOnly = ReadCachedGreensAnyAge(hunt.HuntKey, hunt.TerritoryId, d.SPts, d.ActiveRows).Greens;
                     var isActive = hunt.HuntKey == activeHuntKey;
                     var pendingSet = isActive
                         ? d.ActiveRows.Select(r => (r.WorldName, r.DisplayInstance)).Where(k => !cachedOnly.ContainsKey(k)).ToHashSet()
@@ -533,7 +576,7 @@ public sealed class NestDirectSpotService : IDisposable
                 {
                     var orderedBlocks = AfkSpotClient.AfkHunts.Select(h => blockMap[h.HuntKey]).ToList();
                     var cool = orderedBlocks.SelectMany(b => b.CoolingList).OrderBy(x => x.RemainingSec).Take(6).ToList();
-                    return new AfkSpotSnapshot(now, FormatScope(dcs), includeSoon, orderedBlocks, cool, warning,
+                    return new AfkSpotSnapshot(fetchedAt, FormatScope(dcs), includeSoon, orderedBlocks, cool, warning,
                         FormatSourceSummary(bearHits, nestHits, activeData.ActiveRows.Count, ccHits, loading, bearHits + nestHits, _cache.IsNestPaused));
                 }
 
@@ -583,7 +626,7 @@ public sealed class NestDirectSpotService : IDisposable
             }
 
             nearest.Sort((a, b) => a.RemainingSec.CompareTo(b.RemainingSec));
-            return new AfkSpotSnapshot(now, FormatScope(dcs), includeSoon, blocks, nearest.Take(6).ToList(),
+            return new AfkSpotSnapshot(fetchedAt, FormatScope(dcs), includeSoon, blocks, nearest.Take(6).ToList(),
                 warning, FormatSourceSummary(totalBear, totalNest, totalTargets, totalCrossCheck, nestPaused: _cache.IsNestPaused));
         }
     }
@@ -979,13 +1022,13 @@ public sealed class NestDirectSpotService : IDisposable
     }
 
     /// <summary>
-    /// Bear-first, dual-source cross-checked green point resolver:
+    /// Bear-first + planned Nest complement resolver:
     /// 1) Queries Bear Tracker first (prioritizing highest-progress worlds; cached hits are free;
     ///    cold queries strictly capped by ColdBearBudget + RateLimit-Remaining reserve).
-    /// 2) Queries Nest local exclusion for worlds not resolved by Bear AND worlds where Bear still
-    ///    leaves &gt;= 2 candidate points (0 Nest history requests when Bear resolves everything to 1 point!).
-    /// 3) When both sources have data for a world, intersects their canonical point sets to eliminate
-    ///    single-side missed kills; if completely disjoint, falls back to Bear-first.
+    /// 2) When a world has no Bear result (gap fill) OR Bear still leaves &gt;= 2 candidate points (multi-point cross-check),
+    ///    reuses ONE shared (territory, DC) Nest observation cache (at most 1 rank=B + 1 rank=A page per DC, disk-persisted).
+    ///    Single-point locked Bear worlds NEVER trigger Nest requests!
+    /// 3) Finally applies local on-machine A/B observations (Sonar + TrainManager, 0 HTTP) to narrow candidates safely.
     /// </summary>
     private async Task<(Dictionary<(string WorldName, uint DisplayInstance), IReadOnlyList<AfkSpotPointCoord>> Greens, bool AllCached, int BearHits, int NestHits, int CrossCheckHits)>
         ComputeGreenPointsDualSourceAsync(
@@ -1038,9 +1081,17 @@ public sealed class NestDirectSpotService : IDisposable
                 var key = (t.WorldName, t.DisplayInstance);
                 if (aligned is { Count: > 0 })
                 {
+                    var localObsForMob = _cache.ReadLocalObservations(territoryId);
+                    if (localObsForMob.Count > 0 && t.AnchorAt is { } anc)
+                        aligned = ApplyLocalObservationsToBearPoints(aligned, localObsForMob, t.WorldName, t.DisplayInstance, anc.ToUnixTimeMilliseconds());
                     result[key] = aligned;
                     bearHits++;
                     pendingKeys?.Remove(key);
+                    if (aligned.Count >= 2)
+                    {
+                        bearMultiKeys.Add(key);
+                        nestTargets.Add(t);
+                    }
                 }
                 else
                 {
@@ -1157,6 +1208,12 @@ public sealed class NestDirectSpotService : IDisposable
 
         if (nestTargets.Count > 0)
         {
+            // Skip Nest cross-check gracefully when Nest is paused and EVERY target already has a Bear result.
+            var hasGap = nestTargets.Any(t => !bearMultiKeys.Contains((t.WorldName, t.DisplayInstance)));
+            if (!hasGap && _cache.IsNestPaused)
+            {
+                return (result, allFromCache, bearHits, nestHits, crossCheckHits);
+            }
             token.ThrowIfCancellationRequested();
             var (liveSnapDoc, liveCached) = await _cache.GetJsonOptionalAsync($"{_baseUrl}/api/hunts/snapshot?all_worlds=1&type=hunt", forceRefresh, token).ConfigureAwait(false);
             allFromCache &= liveCached;
@@ -1213,6 +1270,69 @@ public sealed class NestDirectSpotService : IDisposable
                     nestHits++;
                 }
             }
+        }
+    }
+
+    private static IReadOnlyList<AfkSpotPointCoord> ApplyLocalObservationsToBearPoints(
+        IReadOnlyList<AfkSpotPointCoord> bearPoints,
+        IReadOnlyList<ParsedObservation> localObs,
+        string worldName,
+        uint displayInstance,
+        long anchorMs)
+    {
+        if (bearPoints.Count <= 1 || localObs.Count == 0) return bearPoints;
+        var excluded = new HashSet<int>();
+        for (int i = 0; i < localObs.Count; i++)
+        {
+            var o = localObs[i];
+            if (o.TimestampMs < anchorMs || !string.Equals(o.WorldName, worldName, StringComparison.Ordinal)) continue;
+            if (displayInstance > 0 && o.Instance != 0 && o.Instance != displayInstance) continue;
+            var matched = MatchCanonicalPoint(o.X, o.Y, bearPoints);
+            if (matched != null) excluded.Add(matched.Id);
+        }
+        if (excluded.Count == 0 || excluded.Count >= bearPoints.Count) return bearPoints;
+        return bearPoints.Where(p => !excluded.Contains(p.Id)).ToList();
+    }
+
+    /// <summary>
+    /// Fetches green spawn points for ONE specific world/instance (1 Bear POST, falling back to Nest only if needed).
+    /// </summary>
+    public async Task<bool> FetchSingleWorldPointAsync(
+        uint mobId, string huntKey, uint territoryId, string dataCenter, string worldName, uint displayInstance, CancellationToken token)
+    {
+        if (string.IsNullOrEmpty(huntKey) || string.IsNullOrEmpty(worldName)) return false;
+        var sPts = await GetZoneSPointsAsync(territoryId, token).ConfigureAwait(false);
+        if (sPts.Count == 0) return false;
+        if (!string.IsNullOrEmpty(_bearHuntMapUrl) && !_cache.IsBearPaused)
+        {
+            var bearHunt = displayInstance > 0
+                ? $"{huntKey} {displayInstance.ToString(CultureInfo.InvariantCulture)}"
+                : huntKey;
+            var res = await _cache.PostBearHuntMapAsync(_bearHuntMapUrl, bearHunt, worldName, forceRefresh: false, token).ConfigureAwait(false);
+            using (res.Doc)
+            {
+                var aligned = res.Doc != null ? ParseAndAlignBearSpawnPoints(res.Doc.RootElement, sPts) : null;
+                if (aligned is { Count: > 0 }) return true;
+            }
+        }
+        // Fallback: check Nest for this single world using the shared timers cache anchor if available
+        var timersRes = await FetchTimersBearFirstAsync(forceRefresh: false, cacheOnly: true, token).ConfigureAwait(false);
+        using (timersRes.Doc)
+        {
+            if (timersRes.Doc == null) return false;
+            var rows = ParseTimersDocument(timersRes.Doc, timersRes.IsBear, mobId, [dataCenter]);
+            var target = rows.FirstOrDefault(r => r.WorldName == worldName && r.DisplayInstance == displayInstance && r.AnchorAt.HasValue);
+            if (target == null) return false;
+            var (liveSnapDoc, _) = await _cache.GetJsonOptionalAsync($"{_baseUrl}/api/hunts/snapshot?all_worlds=1&type=hunt", false, token).ConfigureAwait(false);
+            IReadOnlyList<ParsedObservation> liveObs;
+            using (liveSnapDoc)
+            {
+                liveObs = liveSnapDoc != null ? ParseObservations(liveSnapDoc.RootElement, territoryId) : [];
+            }
+            var localObs = _cache.ReadLocalObservations(territoryId);
+            if (localObs.Count > 0) liveObs = liveObs.Concat(localObs).ToList();
+            var (nestGreens, _) = await ComputeGreenPointsFromNestAsync(territoryId, sPts, [target], liveObs, false, token).ConfigureAwait(false);
+            return nestGreens.Count > 0;
         }
     }
 
@@ -1378,7 +1498,12 @@ public sealed class NestDirectSpotService : IDisposable
             {
                 lock (_nestObsLock)
                 {
-                    if (_nestObsCache.TryGetValue(cacheKey, out var cached) &&
+                    if (!_nestObsCache.TryGetValue(cacheKey, out var cached))
+                    {
+                        var disk = LoadNestObsFromDisk(territoryId, grp.Key);
+                        if (disk != null) _nestObsCache[cacheKey] = cached = disk;
+                    }
+                    if (cached != null &&
                         now >= cached.FetchedAt && now - cached.FetchedAt < NestObsCacheTtl &&
                         fromCycleMs >= cached.FromCycleMs)
                     {
@@ -1535,7 +1660,8 @@ public sealed class NestDirectSpotService : IDisposable
                         _nestObsCache[cacheKey] = entry;
                     }
                     foreach (var l in labelsToFetch) entry.CoveredLabels.Add(l);
-                    entry.Observations.AddRange(fetchedObs);
+                    AppendUniqueObservations(entry.Observations, fetchedObs);
+                    SaveNestObsToDisk(territoryId, grp.Key, entry);
                 }
             }
             else if (fetchedObs.Count > 0)
@@ -1548,7 +1674,8 @@ public sealed class NestDirectSpotService : IDisposable
                         entry = new NestObsCacheEntry { FetchedAt = now, FromCycleMs = fromCycleMs };
                         _nestObsCache[cacheKey] = entry;
                     }
-                    entry.Observations.AddRange(fetchedObs);
+                    AppendUniqueObservations(entry.Observations, fetchedObs);
+                    SaveNestObsToDisk(territoryId, grp.Key, entry);
                 }
             }
 
@@ -1708,7 +1835,12 @@ public sealed class NestDirectSpotService : IDisposable
             {
                 foreach (var t in remaining)
                 {
-                    if (_nestObsCache.TryGetValue((territoryId, t.DataCenter), out var entry) &&
+                    if (!_nestObsCache.TryGetValue((territoryId, t.DataCenter), out var entry))
+                    {
+                        var disk = LoadNestObsFromDisk(territoryId, t.DataCenter);
+                        if (disk != null) _nestObsCache[(territoryId, t.DataCenter)] = entry = disk;
+                    }
+                    if (entry != null &&
                         (entry.CoveredLabels.Contains(t.WorldLabel) || obs.Any(o => o.WorldName == t.WorldName)))
                     {
                         obs.AddRange(entry.Observations);
@@ -1732,7 +1864,18 @@ public sealed class NestDirectSpotService : IDisposable
         return (greens, bearHits, nestHits);
     }
 
-    public static List<ParsedTimerRow> ParseBearAllTimers(JsonElement root, uint mobId, IReadOnlyList<string> dcs)
+    private static void AppendUniqueObservations(List<ParsedObservation> target, List<ParsedObservation> incoming)
+    {
+        if (incoming.Count == 0) return;
+        var seen = new HashSet<ParsedObservation>(target);
+        for (int i = 0; i < incoming.Count; i++)
+        {
+            var obs = incoming[i];
+            if (seen.Add(obs)) target.Add(obs);
+        }
+    }
+
+    public static List<ParsedTimerRow> ParseBearAllTimers(JsonElement root, uint mobId, IReadOnlyList<string> dcs, DateTimeOffset? referenceNow = null)
     {
         if (!MobIdToBearName.TryGetValue(mobId, out var expectedName)) return [];
         var dcSet = dcs.ToHashSet(StringComparer.Ordinal);
@@ -1741,6 +1884,7 @@ public sealed class NestDirectSpotService : IDisposable
             !root.TryGetProperty("timers", out var timers) || timers.ValueKind != JsonValueKind.Array)
             return rows;
 
+        var maxSeconds = (decimal)((referenceNow ?? DateTimeOffset.UtcNow).ToUnixTimeMilliseconds() / 1000.0 + 30.0);
         var grouped = new Dictionary<string, List<(uint RawInst, DateTimeOffset? AnchorAt, bool Maint, bool Missing)>>(StringComparer.Ordinal);
         foreach (var tm in timers.EnumerateArray())
         {
@@ -1761,10 +1905,10 @@ public sealed class NestDirectSpotService : IDisposable
                           mcEl.TryGetDecimal(out var mc) && mc != 0m;
             DateTimeOffset? anchor = null;
             if (!missing && tm.TryGetProperty("lastDeathTime", out var dEl) && dEl.ValueKind == JsonValueKind.Number &&
-                dEl.TryGetDecimal(out var sec) && sec > 0m)
+                dEl.TryGetDecimal(out var sec) && sec > 0m && sec <= maxSeconds)
             {
                 var ms = (long)decimal.Truncate(sec * 1000m);
-                anchor = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+                if (ms > 0) anchor = DateTimeOffset.FromUnixTimeMilliseconds(ms);
             }
 
             if (!grouped.TryGetValue(worldName, out var list))
@@ -1912,11 +2056,12 @@ public sealed class NestDirectSpotService : IDisposable
             if (ts <= 0) continue;
 
             TryReadUInt(row, "instance", out var inst);
+            if (inst > 9) continue;
             var rank = ReadString(row, "rank");
             if (!string.Equals(rank, "A", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(rank, "B", StringComparison.OrdinalIgnoreCase))
                 continue;
-            list.Add(new ParsedObservation(worldName, tid, inst > 9 ? 0u : inst, x, y, ts, rank));
+            list.Add(new ParsedObservation(worldName, tid, inst, x, y, ts, rank));
         }
         return list;
     }

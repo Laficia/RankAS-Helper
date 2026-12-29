@@ -53,7 +53,8 @@ internal static class HuntQuickBarUI
         Action onCopyRoute,
         Action onUndo,
         Action onOpenMain,
-        Action onCancelMacro)
+        Action onCancelMacro,
+        string? nextPreviewText = null)
     {
         if (!settings.ShowQuickBar) return;
         var scale = ImGuiHelpers.GlobalScale;
@@ -197,9 +198,12 @@ internal static class HuntQuickBarUI
                 if (ActionBtn(FontAwesomeIcon.Gem, "传送", "QBATp", current != null && canTeleport, teleportHint, QuickBtnTone.Neutral, mainH, scale, extraPad: 5f))
                     onTeleport();
                 ImGui.SameLine(0, 5f * scale);
-                var nextTip = showTrafficWait
+                var nextHeader = showTrafficWait
                     ? "换图首只（堵车模式）：发送等待宏"
                     : "发送下一只 A 怪报点宏";
+                var nextTip = !string.IsNullOrWhiteSpace(nextPreviewText)
+                    ? $"{nextHeader}\n\n发送预览：\n{nextPreviewText}"
+                    : nextHeader;
                 if (ActionBtn(FontAwesomeIcon.Bullhorn, "下一站", "QBANext", next != null && !macroBusy, nextTip, QuickBtnTone.AccentA, mainH, scale, extraPad: 6f))
                     onNext();
                 if (settings.EnableTrafficMacro)
@@ -292,7 +296,8 @@ internal static class HuntQuickBarUI
         Action onOpenPoints,
         Action onOpenMain,
         Action onCancelMacro,
-        Action onEditTrigger)
+        Action onEditTrigger,
+        string? nextPreviewText = null)
     {
         if (!settings.ShowQuickBar) return;
         var scale = ImGuiHelpers.GlobalScale;
@@ -429,7 +434,10 @@ internal static class HuntQuickBarUI
                 if (repHovered && canEditTime && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
                     onEditTime();
                 ImGui.SameLine(0, 5f * scale);
-                if (ActionBtn(FontAwesomeIcon.Bullhorn, "下一站", "QBSNext", canNext && !macroBusy, "发送下一站坐标宏", QuickBtnTone.Neutral, mainH, scale, extraPad: 5f))
+                var sNextTip = !string.IsNullOrWhiteSpace(nextPreviewText)
+                    ? $"发送下一站坐标宏\n\n发送预览：\n{nextPreviewText}"
+                    : "发送下一站坐标宏";
+                if (ActionBtn(FontAwesomeIcon.Bullhorn, "下一站", "QBSNext", canNext && !macroBusy, sNextTip, QuickBtnTone.Neutral, mainH, scale, extraPad: 5f))
                     onNext();
                 ImGui.SameLine(0, 5f * scale);
                 if (ActionBtn(FontAwesomeIcon.FastForward, "推进", "QBSAdv", current != null,

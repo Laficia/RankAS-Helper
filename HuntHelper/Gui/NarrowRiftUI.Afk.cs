@@ -67,6 +67,7 @@ internal sealed partial class NarrowRiftUI
     private string _afkReqHuntKey = "";
     private readonly HashSet<string> _afkPointsFetchedKeys = new(StringComparer.Ordinal);
     private Task<AfkSpotSnapshot>? _afkTask;
+    private Task<(bool Ok, bool IsKirl, string HuntKey, string Message)>? _afkSingleTask;
     private CancellationTokenSource? _afkCts;
     private string _afkError = "";
     private string _afkActionStatus = "";
@@ -75,6 +76,11 @@ internal sealed partial class NarrowRiftUI
     private readonly Dictionary<string, List<string>> _afkCustomOrders = new(StringComparer.Ordinal);
     private readonly HashSet<string> _afkHiddenKeys = new(StringComparer.Ordinal);
     private readonly List<AfkRouteRow> _afkVisibleRows = new();
+    private bool _afkVisibleDirty = true;
+    private string _afkVisibleHuntKey = "";
+    private long _afkVisibleMinuteBucket = long.MinValue;
+    private AfkSpotSnapshot? _afkVisibleAfkSnap;
+    private KirlirgerSnapshot? _afkVisibleKirlSnap;
     private string? _afkSelectedKey;
 
     private static readonly TimeSpan AfkAutoRefreshInterval = BucketFeedCache.DefaultTtl;
@@ -125,6 +131,22 @@ internal sealed partial class NarrowRiftUI
 
     private void PollAfkTask()
     {
+        if (_afkSingleTask is { IsCompleted: true } singleTask)
+        {
+            _afkSingleTask = null;
+            try
+            {
+                var (ok, isKirl, hk, msg) = singleTask.GetAwaiter().GetResult();
+                _afkActionStatus = msg;
+                if (ok)
+                {
+                    if (isKirl && _kirlTask == null) RequestKirlirgerFetch(forceRefresh: false, cacheOnly: true);
+                    else if (!isKirl && _afkTask == null) RequestAfkFetch(forceRefresh: false, activeHuntKey: hk, cacheOnly: true);
+                }
+            }
+            catch (Exception ex) { _afkActionStatus = $"拉取失败：{ex.Message}"; }
+        }
+
         var partial = Interlocked.Exchange(ref _afkPendingSnapshot, null);
         if (partial != null)
             ApplyAfkSnapshot(partial, isFinal: false);
@@ -209,6 +231,7 @@ internal sealed partial class NarrowRiftUI
             order.Clear();
             foreach (var r in SortAfkRows(all, _afkSortMode))
                 order.Add(r.RowKey);
+            _afkVisibleDirty = true;
             return;
         }
 
@@ -219,6 +242,7 @@ internal sealed partial class NarrowRiftUI
             if (seen.Add(r.RowKey))
                 order.Add(r.RowKey);
         }
+        _afkVisibleDirty = true;
     }
 
     private static List<AfkRouteRow> SortAfkRows(List<AfkRouteRow> source, AfkSortMode mode)
@@ -378,6 +402,19 @@ internal sealed partial class NarrowRiftUI
 
     private void RefreshVisibleAfkRows(string huntKey, DateTimeOffset now)
     {
+        var bucket = now.ToUnixTimeSeconds() / 15;
+        if (!_afkVisibleDirty &&
+            string.Equals(_afkVisibleHuntKey, huntKey, StringComparison.Ordinal) &&
+            _afkVisibleMinuteBucket == bucket &&
+            ReferenceEquals(_afkVisibleAfkSnap, _afkSnapshot) &&
+            ReferenceEquals(_afkVisibleKirlSnap, _kirlSnapshot))
+            return;
+        _afkVisibleDirty = false;
+        _afkVisibleHuntKey = huntKey;
+        _afkVisibleMinuteBucket = bucket;
+        _afkVisibleAfkSnap = _afkSnapshot;
+        _afkVisibleKirlSnap = _kirlSnapshot;
+
         _afkVisibleRows.Clear();
         var all = BuildAfkRouteRowsForHunt(huntKey, now);
         if (all.Count == 0) return;
@@ -850,6 +887,11 @@ internal sealed partial class NarrowRiftUI
                         ImGui.TextUnformatted(rowLabel);
                         if (ImGui.IsItemHovered())
                             ImGui.SetTooltip($"{row.DataCenter} · {row.WorldName}\n{row.Tag} · {row.SubText}\n正在后台低频补齐绿点…");
+                        if (ImGui.BeginPopupContextItem("##AfkPendCtx"))
+                        {
+                            if (ImGui.MenuItem("仅拉取此服排点")) RequestSingleAfkWorld(row);
+                            ImGui.EndPopup();
+                        }
                     }
                     else
                     {
@@ -874,10 +916,12 @@ internal sealed partial class NarrowRiftUI
                                 else
                                     _afkActionStatus = string.IsNullOrWhiteSpace(err) ? "前往未能发起" : err;
                             }
+                            if (ImGui.MenuItem("仅拉取此服排点")) RequestSingleAfkWorld(row);
                             ImGui.Separator();
                             if (ImGui.MenuItem("移出列表"))
                             {
                                 _afkHiddenKeys.Add(row.RowKey);
+                                _afkVisibleDirty = true;
                                 if (_afkSelectedKey == row.RowKey) _afkSelectedKey = null;
                             }
                             ImGui.EndPopup();
@@ -936,6 +980,7 @@ internal sealed partial class NarrowRiftUI
                                 order.RemoveAt(fromIdx);
                                 order.Insert(toIdx, moving);
                                 _afkSortMode = AfkSortMode.Custom;
+                                _afkVisibleDirty = true;
                             }
                         }
                     }
@@ -947,7 +992,10 @@ internal sealed partial class NarrowRiftUI
             if (hiddenCount > 0)
             {
                 if (ImGui.SmallButton($"恢复已移除 ({hiddenCount})"))
+                {
                     _afkHiddenKeys.RemoveWhere(k => k.StartsWith(huntKey + "|", StringComparison.Ordinal));
+                    _afkVisibleDirty = true;
+                }
                 ImGui.SameLine(0, 8f * scale);
             }
             ImGui.AlignTextToFramePadding();
@@ -959,6 +1007,31 @@ internal sealed partial class NarrowRiftUI
             ImGui.Spacing();
             DrawAfkCoolingCollapsible(huntKey, now, MathF.Max(74f * scale, coolingReserve - 26f * scale), scale);
         }
+    }
+
+    private void RequestSingleAfkWorld(AfkRouteRow row)
+    {
+        var isKirl = row.HuntKey == KirlirgerHuntKey;
+        if (_afkSingleTask != null || (isKirl ? _kirlTask != null : _afkTask != null))
+        {
+            _afkActionStatus = "当前正在刷新，请稍候…";
+            return;
+        }
+        var world = row.WorldName;
+        var hk = row.HuntKey;
+        var dc = row.DataCenter;
+        var mobId = row.MobId;
+        var terr = row.TerritoryId;
+        _afkActionStatus = $"正在拉取 {world} 排点…";
+        _afkSingleTask = Task.Run(async () =>
+        {
+            var ok = isKirl
+                ? await kirlirgerClient.FetchSingleWorldAsync(dc, world, CancellationToken.None).ConfigureAwait(false)
+                : await afkClient.FetchSingleWorldAsync(mobId, hk, terr, dc, world, CancellationToken.None).ConfigureAwait(false);
+            return ok
+                ? (true, isKirl, hk, $"已更新 {world} 排点")
+                : (false, isKirl, hk, $"{world} 暂未拿到有效排点（可能受限流或无数据）");
+        });
     }
 
     private void DrawAfkSortHeader(string title, bool isWorldHeader)
